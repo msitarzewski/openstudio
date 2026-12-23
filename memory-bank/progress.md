@@ -1,6 +1,17 @@
 # OpenStudio — Progress Tracker
 
-**Updated**: 2026-05-25 (v0.3.2 cut — capability gating + cloud LLM support)
+**Updated**: 2026-12-23 (the whole vision, on `test/audio-lab`)
+
+## The whole vision ✅ (2026-12-23, unreleased)
+- ✅ One click: microphone, room, on air and recording
+- ✅ Five people, each hearing everybody but themselves
+- ✅ Green room, co-hosts, mute and faders the server enforces
+- ✅ Every voice recorded locally and uploaded in pieces
+- ✅ Editing audio by editing text, chapters, -16 LUFS MP3, podcast feed (podcast Tasks 4, 6, 7 and 8)
+- ✅ Live captions and AI crew members that suggest
+- ✅ Station address, schedule, and friends that carry each other's shows
+- ⏳ A test with real people
+- See `tasks/2026-12/231226_whole_vision.md`
 
 ## v0.3.2 Release ✅ (2026-05-25)
 - ✅ `GET /api/capabilities` endpoint added — `server/lib/capabilities.js` probes ffmpeg, ffprobe, whisper.cpp binary, Whisper model file, and LLM endpoint configuration; in-memory 60 s cache
@@ -69,26 +80,14 @@
 ## What's Next
 
 ### Immediate
-1. **Return feed can be permanently lost on Node 22** — issue #16. A
-   participant can end up hearing silence for the whole session. Narrowed to a
-   startup race: consistent on Node 22, consistent pass on 18/20, identical
-   browser. Signalling delivery and transceiver collapse are already ruled out
-   or fixed; the open lead is impolite peers ignoring a *renegotiation* offer
-   with no retry (`connection-manager.js:295-310`). CI runs that test with
-   `continue-on-error` until this lands — remove the flag with the fix.
-2. **`JWT_SECRET` in production `.env`** — currently regenerated per boot, so
-   room tokens die on every restart.
-3. **Decide on lockfiles** — `package-lock.json` is gitignored, which is a
-   library convention and arguably wrong for a deployable app. `npm ci` cannot
-   be used anywhere until that changes.
-4. **Resume podcast Tasks 4-8** — click-to-cut on transcript, per-segment
-   recording, ID3 tags, chapter markers, multi-track to final export
+1. **A real call** with two or three people on different networks
+2. **Deploy** — see `activeContext.md#Before the next deploy`
+3. **Decide on lockfiles** — `package-lock.json` is gitignored, so `npm ci` cannot be used
 
 ### Short Term
 1. **favicon.ico** — silence the lone 404 noted during v0.3.0 verification
 2. **Per-participant waveform** (stretch from Signal plan) — replace static avatar with live waveform
 3. **Broadcast tone** (optional) — 1kHz / 150ms cue at ON AIR transition
-4. **Invite-link UI** — server supports `request-invite` and the client knows how to consume invite tokens, but there's no host UI to mint one (deferred to 0.4)
 
 ### Release 0.4 (Planned — Discovery & Identity)
 - DHT station discovery (WebTorrent or libp2p)
