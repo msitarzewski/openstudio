@@ -102,7 +102,8 @@ async function openStation({ dir = mkdtempSync(path.join(root, 'episodes-')), he
       return { status: response.status, headers: response.headers, body: await response.json().catch(() => null) };
     },
     async until(episode, ...wanted) {
-      for (const giveUp = Date.now() + 20000; ;) {
+      // Only there to end a hang. Five long shows at once take a minute on two processors.
+      for (const giveUp = Date.now() + 180000; ;) {
         const { body } = await station.call(episode);
         if (wanted.includes(body.status)) return body;
         assert.ok(Date.now() < giveUp, `still ${body.status}: ${body.message}`);
