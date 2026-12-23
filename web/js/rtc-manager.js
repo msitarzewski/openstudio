@@ -20,6 +20,7 @@ export class RTCManager extends EventTarget {
     super();
     this.peerId = peerId;
     this.peerConnections = new Map(); // remotePeerId -> RTCPeerConnection
+    this.earlyCandidates = new WeakMap(); // RTCPeerConnection -> candidates
     this.localStream = null;
     this.iceServers = null;
   }
@@ -308,14 +309,20 @@ export class RTCManager extends EventTarget {
   async handleOffer(remotePeerId, offer) {
     console.log(`[RTC] Handling offer from ${remotePeerId}`);
 
-    const pc = this.createPeerConnection(remotePeerId, false);
-
     // Handle both string SDP and RTCSessionDescriptionInit object
     const sdpInit = typeof offer === 'string'
       ? { type: 'offer', sdp: offer }
       : offer;
 
+    // The other side reloaded or started over: our half of the old call is dead.
+    const known = this.peerConnections.get(remotePeerId)?.remoteDescription;
+    if (known && sessionId(known.sdp) !== sessionId(sdpInit.sdp)) {
+      this.closePeerConnection(remotePeerId);
+    }
+
+    const pc = this.createPeerConnection(remotePeerId, false);
     await pc.setRemoteDescription(new RTCSessionDescription(sdpInit));
+    await this.addEarlyCandidates(remotePeerId, pc);
     console.log(`[RTC] Remote description set (offer) from ${remotePeerId}`);
 
     const answer = await this.createAnswer(remotePeerId);
@@ -344,6 +351,7 @@ export class RTCManager extends EventTarget {
       : answer;
 
     await pc.setRemoteDescription(new RTCSessionDescription(sdpInit));
+    await this.addEarlyCandidates(remotePeerId, pc);
     console.log(`[RTC] Remote description set (answer) from ${remotePeerId}`);
   }
 
@@ -362,6 +370,13 @@ export class RTCManager extends EventTarget {
       return;
     }
 
+    // Candidates often overtake the offer or answer they belong to
+    if (!pc.remoteDescription) {
+      if (!this.earlyCandidates.has(pc)) this.earlyCandidates.set(pc, []);
+      this.earlyCandidates.get(pc).push(candidate);
+      return;
+    }
+
     try {
       await pc.addIceCandidate(new RTCIceCandidate(candidate));
       console.log(`[RTC] ICE candidate added for ${remotePeerId}`);
@@ -370,51 +385,11 @@ export class RTCManager extends EventTarget {
     }
   }
 
-  /**
-   * Add return feed track to peer connection
-   * This triggers the 'negotiationneeded' event which handles renegotiation automatically (Perfect Negotiation pattern)
-   *
-   * @param {string} remotePeerId - Remote peer identifier
-   * @param {MediaStream} mixMinusStream - Mix-minus audio stream (all participants except remotePeerId)
-   */
-  addReturnFeedTrack(remotePeerId, mixMinusStream) {
-    const pc = this.peerConnections.get(remotePeerId);
-    if (!pc) {
-      throw new Error(`No peer connection found for ${remotePeerId}`);
-    }
-
-    if (!mixMinusStream) {
-      throw new Error(`Mix-minus stream is null for ${remotePeerId}`);
-    }
-
-    console.log(`[RTC] Adding return feed track to ${remotePeerId}`);
-    console.log(`[RTC] Mix-minus stream ID: ${mixMinusStream.id}, Tracks: ${mixMinusStream.getAudioTracks().length}`);
-
-    // Get the audio track from mix-minus stream
-    const tracks = mixMinusStream.getAudioTracks();
-    if (tracks.length === 0) {
-      throw new Error('Mix-minus stream has no audio tracks');
-    }
-
-    const returnFeedTrack = tracks[0];
-    console.log(`[RTC] Return feed track: ${returnFeedTrack.id}, kind: ${returnFeedTrack.kind}`);
-
-    // Use addTransceiver(sendonly), NOT addTrack.
-    //
-    // addTrack reuses any existing compatible transceiver whose sender has no
-    // track -- including the recvonly transceiver created when the *other* peer
-    // added THEIR return feed. Both return feeds then collapse onto one m-line,
-    // and when that m-line is renegotiated only one direction survives: the peer
-    // that answers last silently loses its sender and the other side hears
-    // nothing for the rest of the session.
-    //
-    // A dedicated sendonly transceiver guarantees the outgoing return feed gets
-    // its own m-line, so the two directions can never contend for one.
-    pc.addTransceiver(returnFeedTrack, {
-      direction: 'sendonly',
-      streams: [mixMinusStream]
-    });
-    console.log(`[RTC] Return feed track added on its own transceiver (negotiationneeded event will fire)`);
+  /** Add the candidates that arrived before the remote description did. */
+  async addEarlyCandidates(remotePeerId, pc) {
+    const early = this.earlyCandidates.get(pc) || [];
+    this.earlyCandidates.delete(pc);
+    for (const candidate of early) await this.handleIceCandidate(remotePeerId, candidate);
   }
 
   /**
@@ -433,7 +408,7 @@ export class RTCManager extends EventTarget {
   }
 
   /**
-   * Close all peer connections and stop local stream
+   * Close all peer connections. The local stream belongs to whoever set it.
    */
   closeAll() {
     // Close all peer connections
@@ -441,15 +416,11 @@ export class RTCManager extends EventTarget {
       this.closePeerConnection(remotePeerId);
     }
 
-    // Stop local stream
-    if (this.localStream) {
-      this.localStream.getTracks().forEach(track => {
-        track.stop();
-        console.log(`[RTC] Stopped local ${track.kind} track`);
-      });
-      this.localStream = null;
-    }
-
     console.log('[RTC] All connections closed');
   }
+}
+
+/** The id a browser gives one RTCPeerConnection, from the SDP origin line. */
+function sessionId(sdp) {
+  return sdp.match(/^o=\S+ (\S+)/m)?.[1];
 }

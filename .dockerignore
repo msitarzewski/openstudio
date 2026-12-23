@@ -1,0 +1,11 @@
+# Keep local builds, models, recordings and secrets out of the image.
+.git
+.env
+data/
+models/
+whisper.cpp/
+**/node_modules
+memory-bank/
+tests/
+docs/
+*.profraw

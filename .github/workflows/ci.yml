@@ -56,23 +56,13 @@ jobs:
 
           # Keep server running for Playwright tests
 
-      - name: Run Playwright tests
-        run: |
-          node tests/test-webrtc.mjs
-          node tests/test-audio-graph.mjs
-          node tests/test-gain-controls.mjs
-          node tests/test-program-bus.mjs
-          node tests/test-mix-minus.mjs
-          node tests/test-recording.mjs
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-      # Split out and non-blocking while a known bug is open: this test fails
-      # CONSISTENTLY on Node 22 and passes consistently on 18/20, tracked in the
-      # issue linked from memory-bank/tasks/2026-09/260912_ci_flakiness.md.
-      #
-      # continue-on-error, NOT the old `test || test || test`. The retry form
-      # made a broken test report success, which is how the underlying bug went
-      # unnoticed for months. This surfaces a visible warning instead, so the
-      # failure stays legible while the rest of CI gives a clean signal.
-      - name: Run return feed test (non-blocking — known Node 22 failure)
-        continue-on-error: true
-        run: node tests/test-return-feed.mjs
+      - name: Run unit and API tests
+        run: npm run test:unit
+
+      # Five real browser tabs, each speaking in its own tone: everyone must hear
+      # everyone else exactly once, and never themselves.
+      - name: Run a whole show in real browsers
+        run: npm run test:studio

@@ -314,7 +314,7 @@ main() {
   info "Next steps:"
   info "  1) Start OpenStudio: npm start"
   info "  2) Or run the dev workflow: ./dev.sh start"
-  info "  3) Reload the studio UI so /api/capabilities picks up the new tools"
+  info "  3) Restart OpenStudio so that it finds the new tools"
 }
 
 main "$@"

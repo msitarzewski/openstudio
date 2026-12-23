@@ -23,7 +23,7 @@ export class SignalingClient extends EventTarget {
     this.reconnectTimeout = null;
     this.isIntentionallyClosed = false;
     this.isRegistered = false;
-    this.roomToken = null; // JWT room token from server
+    this.roomToken = null; // JWT room token: proves who we are when reconnecting
   }
 
   /**
@@ -64,7 +64,8 @@ export class SignalingClient extends EventTarget {
     // Register with server
     this.send({
       type: 'register',
-      peerId: this.peerId
+      peerId: this.peerId,
+      ...(this.roomToken && { roomToken: this.roomToken })
     });
   }
 
@@ -79,8 +80,6 @@ export class SignalingClient extends EventTarget {
       console.error('[Signaling] Failed to parse message:', event.data);
       return;
     }
-
-    console.log('[Signaling] Received:', message);
 
     switch (message.type) {
       case 'registered':
@@ -139,6 +138,25 @@ export class SignalingClient extends EventTarget {
         // Heartbeat response - ignored for now
         break;
 
+      case 'welcome':
+        break;
+
+      case 'waiting':
+      case 'declined':
+      case 'removed':
+      case 'show-ended':
+      case 'room-expired':
+      case 'guest-waiting':
+      case 'guest-gone':
+      case 'mix':
+      case 'on-air':
+      case 'icecast-error':
+      case 'crew-cue':
+      case 'crew-token':
+      case 'station-claimed':
+        this.dispatchEvent(new CustomEvent(message.type, { detail: message }));
+        break;
+
       default:
         console.warn('[Signaling] Unknown message type:', message.type);
     }
@@ -152,7 +170,9 @@ export class SignalingClient extends EventTarget {
     this.isRegistered = false;
     this.dispatchEvent(new Event('disconnected'));
 
-    if (!this.isIntentionallyClosed) {
+    // 4001: another tab has taken over as this person. Fighting it for the place
+    // would interrupt the show again and again.
+    if (!this.isIntentionallyClosed && event.code !== 4001) {
       this.scheduleReconnect();
     }
   }
@@ -191,61 +211,29 @@ export class SignalingClient extends EventTarget {
       return false;
     }
 
-    console.log('[Signaling] Sending:', message);
     this.ws.send(JSON.stringify(message));
     return true;
   }
 
   /**
-   * Create a new room
+   * Create a room, join one, or come back to one after a dropped connection.
+   * @param {object} options
+   * @param {string|null} options.roomId - null makes a new room; otherwise it must exist
+   * @param {string} options.role - 'host', 'ops' or 'guest'; the server decides in the end
+   * @param {string} options.name
+   * @param {string|null} [options.inviteToken]
    */
-  createRoom() {
-    if (!this.isRegistered) {
-      console.error('[Signaling] Cannot create room - not registered');
-      return false;
-    }
-
+  enterRoom({ roomId, role, name, inviteToken = null }) {
     return this.send({
-      type: 'create-room'
-    });
-  }
-
-  /**
-   * Join an existing room
-   */
-  joinRoom(roomId) {
-    if (!this.isRegistered) {
-      console.error('[Signaling] Cannot join room - not registered');
-      return false;
-    }
-
-    return this.send({
-      type: 'join-room',
-      roomId: roomId
-    });
-  }
-
-  /**
-   * Create or join a room (idempotent operation)
-   * @param {string|null} roomId - Room ID to create/join (null = generate new UUID)
-   * @param {string} role - Participant role: 'host', 'ops', or 'guest' (default: 'guest')
-   * @param {string|null} inviteToken - Optional invite token for authenticated role assignment
-   */
-  createOrJoinRoom(roomId, role = 'guest', inviteToken = null) {
-    if (!this.isRegistered) {
-      console.error('[Signaling] Cannot create or join room - not registered');
-      return false;
-    }
-
-    const msg = {
       type: 'create-or-join-room',
-      roomId: roomId,
-      role: role
-    };
-    if (inviteToken) {
-      msg.inviteToken = inviteToken;
-    }
-    return this.send(msg);
+      roomId,
+      role,
+      name,
+      greenRoom: true,
+      resumable: true,
+      ...(inviteToken && { inviteToken }),
+      ...(this.roomToken && { roomToken: this.roomToken })
+    });
   }
 
   /**

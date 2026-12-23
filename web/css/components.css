@@ -1,0 +1,418 @@
+/**
+ * OpenStudio — Shared Tactile Components
+ * Hardware-inspired controls with >= 44px touch targets and AA contrast.
+ */
+
+/* ==========================================
+   WORDMARK
+   ========================================== */
+
+.brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  text-decoration: none;
+  color: var(--text-primary);
+}
+
+.brand-wordmark {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.brand-accent {
+  color: var(--signal-amber);
+  transition: color 0.35s ease, text-shadow 0.35s ease;
+}
+
+body.is-live .brand-accent {
+  color: var(--signal-red-text);
+  text-shadow: 0 0 18px var(--signal-red-glow);
+}
+
+.brand-tagline {
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-style: italic;
+  color: var(--text-muted);
+  letter-spacing: 0.14em;
+  text-transform: lowercase;
+}
+
+/* ==========================================
+   BUTTONS
+   ========================================== */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-control);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.btn-primary {
+  background: var(--signal-amber);
+  border-color: var(--signal-amber);
+  color: var(--text-on-amber);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--signal-amber-bright);
+  border-color: var(--signal-amber-bright);
+  box-shadow: 0 0 24px var(--signal-amber-glow);
+}
+
+.btn-live {
+  background: var(--signal-red-solid);
+  border-color: var(--signal-red);
+  color: var(--text-on-red);
+}
+
+.btn-live:hover:not(:disabled) {
+  background: var(--signal-red);
+  border-color: var(--signal-red);
+  box-shadow: 0 0 24px var(--signal-red-glow);
+}
+
+.btn-leave {
+  background: transparent;
+  border-color: var(--border-control);
+  color: var(--text-secondary);
+}
+
+.btn-leave:hover:not(:disabled),
+.btn-leave:focus-visible:not(:disabled) {
+  background: var(--signal-red-wash);
+  border-color: var(--signal-red);
+  color: var(--signal-red-text);
+}
+
+.btn-danger {
+  background: transparent;
+  border-color: var(--signal-red);
+  color: var(--signal-red-text);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--signal-red-wash);
+  border-color: var(--signal-red-text);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border-control);
+  color: var(--text-secondary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.btn-sm {
+  min-height: var(--touch-min);
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+
+/* ==========================================
+   FORM CONTROLS
+   ========================================== */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  text-align: left;
+}
+
+.field-label {
+  font-family: var(--font-display);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.input,
+.select {
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: 0 var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.input:hover,
+.select:hover {
+  border-color: var(--border-strong);
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--signal-amber-bright);
+  box-shadow: 0 0 0 2px var(--signal-amber-dim);
+}
+
+.select {
+  appearance: none;
+  padding-right: var(--space-8);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b3aea5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  cursor: pointer;
+}
+
+/* Hardware fader range input (44px touch height) */
+.fader {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--touch-min);
+  background: transparent;
+  cursor: pointer;
+}
+
+.fader::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-control);
+}
+
+.fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 26px;
+  margin-top: -10px;
+  border-radius: 3px;
+  background: var(--text-primary);
+  border: 1px solid var(--void);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  transition: background-color 0.15s ease;
+}
+
+.fader:hover::-webkit-slider-thumb,
+.fader:focus-visible::-webkit-slider-thumb {
+  background: var(--signal-amber-bright);
+}
+
+.fader::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-control);
+}
+
+.fader::-moz-range-thumb {
+  width: 16px;
+  height: 26px;
+  border-radius: 3px;
+  background: var(--text-primary);
+  border: 1px solid var(--void);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.fader:hover::-moz-range-thumb,
+.fader:focus-visible::-moz-range-thumb {
+  background: var(--signal-amber-bright);
+}
+
+/* ==========================================
+   LED LEVEL METER (CSS-driven, zero re-render)
+   ========================================== */
+
+.level-meter {
+  --level: 0;
+  position: relative;
+  height: 8px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--meter-track);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.level-meter-fill {
+  height: 100%;
+  width: 100%;
+  clip-path: inset(0 calc((1 - var(--level, 0)) * 100%) 0 0);
+  background:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 6px,
+      rgba(10, 10, 15, 0.45) 6px 8px
+    ),
+    linear-gradient(
+      90deg,
+      var(--meter-safe) 0%,
+      var(--signal-amber-bright) 74%,
+      var(--meter-hot) 86%,
+      var(--meter-hot) 100%
+    );
+  will-change: clip-path;
+}
+
+/* ==========================================
+   BANNERS & INLINE ALERTS
+   ========================================== */
+
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-control);
+  background: var(--surface-raised);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.banner-error {
+  border-color: var(--signal-red);
+  background: rgba(198, 40, 40, 0.14);
+}
+
+.banner-warn {
+  border-color: var(--signal-amber);
+  background: rgba(212, 160, 83, 0.12);
+}
+
+.banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ==========================================
+   MODAL DIALOGS (In-page, never window.confirm)
+   ========================================== */
+
+.studio-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(480px, calc(100vw - var(--space-6)));
+  max-height: calc(100dvh - var(--space-8));
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.studio-dialog::backdrop {
+  background: rgba(6, 6, 10, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.dialog-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--space-8));
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dialog-close {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+}
+
+.dialog-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+.dialog-close:hover {
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+}
+
+.dialog-body {
+  padding: var(--space-5);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}

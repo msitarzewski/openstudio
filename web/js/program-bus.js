@@ -6,10 +6,35 @@
  * This is what gets sent to Icecast and what hosts monitor.
  *
  * Architecture:
- * All participant compressor outputs → ChannelMerger → ┬→ AudioContext.destination (monitoring)
+ * All participant compressor outputs → ChannelMerger → ┬→ (never the speakers: see the monitor bus)
  *                                                       ├→ AnalyserNode (volume meter)
  *                                                       └→ MediaStreamDestination (recording)
  */
+
+const LIMIT_DB = -4;
+const LIMIT_RATIO = 20;
+
+/**
+ * Hold a mix just under full scale; anything quieter passes unchanged.
+ * @param {BaseAudioContext} context
+ * @param {AudioNode} input
+ * @returns {AudioNode} connect this onward
+ */
+export function createLimiter(context, input) {
+  const limiter = context.createDynamicsCompressor();
+  limiter.threshold.value = LIMIT_DB;
+  limiter.knee.value = 0;
+  limiter.ratio.value = LIMIT_RATIO;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.1;
+  // Web Audio's compressor always turns its output up afterwards, by 60% of the
+  // reduction it would apply at full scale. Undo exactly that.
+  const undo = context.createGain();
+  undo.gain.value = 10 ** ((LIMIT_DB * (1 - 1 / LIMIT_RATIO) * 0.6) / 20);
+  input.connect(limiter);
+  limiter.connect(undo);
+  return undo;
+}
 
 export class ProgramBus extends EventTarget {
   constructor(audioContext) {
@@ -51,14 +76,18 @@ export class ProgramBus extends EventTarget {
       // Create MediaStreamDestination for recording (Task 018)
       this.destination = this.audioContext.createMediaStreamDestination();
 
-      // Connect the chain: merger → masterGain → (analyser, destination, speakers)
+      // Connect the chain: merger → masterGain → (analyser, destination).
+      // Deliberately NOT the speakers: the program contains your own voice.
+      // What you hear is the monitor bus in audio-graph.js.
       this.merger.connect(this.masterGain);
-      this.masterGain.connect(this.analyser);
-      this.masterGain.connect(this.destination);
-      this.masterGain.connect(this.audioContext.destination);
+      // Several people at once add up to more than full scale; the limiter
+      // catches that so the show never distorts on air.
+      const limited = createLimiter(this.audioContext, this.masterGain);
+      limited.connect(this.analyser);
+      limited.connect(this.destination);
 
       console.log('[ProgramBus] Initialized successfully');
-      console.log('[ProgramBus] Chain: Merger → MasterGain → (Analyser, Destination, Speakers)');
+      console.log('[ProgramBus] Chain: Merger → MasterGain → (Analyser, Destination)');
 
       this.dispatchEvent(new Event('initialized'));
       return true;

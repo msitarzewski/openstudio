@@ -1,352 +1,242 @@
 /**
  * audio-graph.js
- * Web Audio graph management for OpenStudio
+ * Every sound in the studio, and the two mixes made from it.
  *
- * Handles:
- * - Participant audio node creation and routing
- * - MediaStreamAudioSourceNode → GainNode → DynamicsCompressor → Program Bus
- * - Program bus routing to destination, analyser, and media stream
- * - Mix-minus bus creation for each participant (prevents self-echo)
- * - Node lifecycle (creation, connection, cleanup)
+ *   PROGRAM = everyone, including me  -> on air, recording, meters
+ *   MONITOR = everyone except me      -> my headphones (this is the mix-minus)
  *
- * Audio Graph with Mix-Minus:
+ * Remote person:
+ *   source -> gate (mute) -> fader -> analyser -> compressor -> PROGRAM
+ *                |                                    '------> MONITOR
+ *                '-> isolated recording
+ * Me:
+ *   mic -> gate (mute) -> SEND (what other people receive)
+ *             |-> fader -> analyser -> compressor -> PROGRAM (never MONITOR)
+ *             '-> isolated recording
+ * Sound clips I play:
+ *   clip -> SEND, PROGRAM and MONITOR
  *
- * Participant A: Source → Gain → Compressor ──┬──→ Program Bus ──┬──→ Speakers/Monitor
- *                                              │                   │
- *                                              │                   ├──→ Mix-Minus B (Program + (-A))
- *                                              │                   └──→ Mix-Minus C (Program + (-C))
- *                                              │
- *                                              └──→ Inverter A (gain = -1) ──→ Mix-Minus A mixer
- *
- * Participant B: Source → Gain → Compressor ──┬──→ Program Bus ──┬──→ Mix-Minus A (Program + (-B))
- *                                              │                   ├──→ Mix-Minus C (Program + (-C))
- *                                              │                   └──→ Speakers/Monitor
- *                                              │
- *                                              └──→ Inverter B (gain = -1) ──→ Mix-Minus B mixer
+ * Each voice therefore reaches a listener's ears by exactly one path.
  */
 
 import { audioContextManager } from './audio-context-manager.js';
-import { ProgramBus } from './program-bus.js';
-import { MixMinusManager } from './mix-minus.js';
+import { createLimiter, ProgramBus } from './program-bus.js';
+
+const RAMP_SECONDS = 0.03; // long enough to avoid clicks, short enough to feel instant
+const MAX_GAIN = 2;
 
 export class AudioGraph extends EventTarget {
   constructor() {
     super();
-    this.participantNodes = new Map(); // peerId -> { source, gain, compressor }
     this.audioContext = null;
     this.programBus = null;
-    this.mixMinusManager = null;
+    this.monitor = null;
+    this.send = null;
+    this.clipBus = null;
+    this.local = null;
+    this.participantNodes = new Map(); // peerId -> nodes
   }
 
-  /**
-   * Initialize audio graph with program bus and mix-minus manager
-   */
   initialize() {
-    try {
-      this.audioContext = audioContextManager.getContext();
-      console.log('[AudioGraph] Initialized with context');
+    this.audioContext = audioContextManager.getContext();
+    this.programBus = new ProgramBus(this.audioContext);
+    this.programBus.initialize();
 
-      // Create and initialize program bus
-      this.programBus = new ProgramBus(this.audioContext);
-      this.programBus.initialize();
-      console.log('[AudioGraph] Program bus created and initialized');
+    this.monitor = this.audioContext.createGain();
+    createLimiter(this.audioContext, this.monitor).connect(this.audioContext.destination);
 
-      // Create mix-minus manager
-      this.mixMinusManager = new MixMinusManager(this.audioContext, this.programBus);
-      console.log('[AudioGraph] Mix-minus manager created');
+    this.send = this.audioContext.createMediaStreamDestination();
+    this.send.channelCount = 1;
 
-      this.dispatchEvent(new Event('initialized'));
-    } catch (error) {
-      console.error('[AudioGraph] Failed to initialize:', error);
-      this.dispatchEvent(new CustomEvent('error', {
-        detail: { message: 'Failed to initialize audio graph' }
-      }));
-      throw error;
-    }
+    this.clipBus = this.audioContext.createGain();
+    this.clipBus.gain.value = 0.8;
+    this.clipBus.connect(this.send);
+    this.clipBus.connect(this.monitor);
+    this.programBus.connectParticipant(this.clipBus, 'clips');
   }
 
   /**
-   * Add participant to audio graph
-   * Creates: MediaStreamSource → GainNode → DynamicsCompressor → Program Bus
+   * The one stream every other person receives from me. Its track never changes,
+   * so switching microphones or muting needs no renegotiation.
+   * @returns {MediaStream}
    */
+  getSendStream() {
+    return this.send.stream;
+  }
+
+  /**
+   * Connect (or replace) my microphone.
+   * @param {string} peerId
+   * @param {MediaStream} micStream
+   */
+  setLocalMic(peerId, micStream) {
+    if (this.local) {
+      this._replaceSource(this.local, micStream);
+      return;
+    }
+    const nodes = this._createStrip(micStream);
+    nodes.gate.connect(this.send);
+    this.programBus.connectParticipant(nodes.compressor, peerId);
+    this.local = { peerId, ...nodes };
+  }
+
+  /** Connect someone, or reconnect them: their fader, mute and recording carry on. */
   addParticipant(peerId, mediaStream) {
-    if (!this.audioContext) {
-      throw new Error('AudioGraph not initialized');
+    const existing = this.participantNodes.get(peerId);
+    if (existing) {
+      this._replaceSource(existing, mediaStream);
+      this._keepAlive(existing);
+      return;
     }
 
-    if (!this.programBus) {
-      throw new Error('Program bus not initialized');
-    }
+    const nodes = this._createStrip(mediaStream);
+    this.programBus.connectParticipant(nodes.compressor, peerId);
+    nodes.compressor.connect(this.monitor);
 
-    if (this.participantNodes.has(peerId)) {
-      console.warn(`[AudioGraph] Participant ${peerId} already exists, removing old nodes`);
-      this.removeParticipant(peerId);
-    }
-
-    console.log(`[AudioGraph] Adding participant: ${peerId}`);
-
-    try {
-      // Create MediaStreamAudioSourceNode from remote stream
-      const source = this.audioContext.createMediaStreamSource(mediaStream);
-
-      // Create GainNode for volume control
-      const gain = this.audioContext.createGain();
-      gain.gain.value = 1.0; // Unity gain (0 dB)
-
-      // Create recording tap point (parallel to main chain)
-      const recordingDestination = this.audioContext.createMediaStreamDestination();
-      gain.connect(recordingDestination);
-
-      // Create AnalyserNode for level metering
-      const analyser = this.audioContext.createAnalyser();
-      analyser.fftSize = 256; // Small FFT for real-time metering
-      analyser.smoothingTimeConstant = 0.3; // Light smoothing
-
-      // Create DynamicsCompressorNode for light leveling
-      const compressor = this.audioContext.createDynamicsCompressor();
-      compressor.threshold.value = -24; // dB
-      compressor.knee.value = 30; // dB
-      compressor.ratio.value = 12; // 12:1
-      compressor.attack.value = 0.003; // 3ms
-      compressor.release.value = 0.25; // 250ms
-
-      // Connect nodes: source → gain → analyser → compressor → program bus
-      source.connect(gain);
-      gain.connect(analyser);
-      analyser.connect(compressor);
-
-      // Connect to program bus instead of destination
-      this.programBus.connectParticipant(compressor, peerId);
-
-      // Store node references
-      this.participantNodes.set(peerId, {
-        source,
-        gain,
-        analyser,
-        compressor,
-        mediaStream,
-        recordingDestination,
-        recordingStream: recordingDestination.stream
-      });
-
-      console.log(`[AudioGraph] Participant ${peerId} connected to program bus (gain: ${gain.gain.value})`);
-
-      // Create mix-minus bus for this participant
-      // This gives them all audio EXCEPT their own voice (prevents echo)
-      if (this.mixMinusManager) {
-        const mixMinusStream = this.mixMinusManager.createMixMinusBus(peerId, compressor);
-        console.log(`[AudioGraph] Mix-minus bus created for ${peerId} (stream ID: ${mixMinusStream.id})`);
-      }
-
-      this.dispatchEvent(new CustomEvent('participant-added', {
-        detail: { peerId }
-      }));
-
-      return { source, gain, analyser, compressor };
-    } catch (error) {
-      console.error(`[AudioGraph] Failed to add participant ${peerId}:`, error);
-      this.dispatchEvent(new CustomEvent('error', {
-        detail: { message: `Failed to add participant ${peerId}` }
-      }));
-      throw error;
-    }
+    this._keepAlive(nodes);
+    this.participantNodes.set(peerId, nodes);
+    this.dispatchEvent(new CustomEvent('participant-added', { detail: { peerId } }));
   }
 
-  /**
-   * Remove participant from audio graph
-   */
   removeParticipant(peerId) {
     const nodes = this.participantNodes.get(peerId);
-    if (!nodes) {
-      console.warn(`[AudioGraph] Participant ${peerId} not found`);
-      return;
-    }
+    if (!nodes) return;
+    this.participantNodes.delete(peerId);
+    this.programBus.disconnectParticipant(nodes.compressor, peerId);
+    this._destroyStrip(nodes);
+    this.dispatchEvent(new CustomEvent('participant-removed', { detail: { peerId } }));
+  }
 
-    console.log(`[AudioGraph] Removing participant: ${peerId}`);
-
-    try {
-      // Destroy mix-minus bus first
-      if (this.mixMinusManager) {
-        this.mixMinusManager.destroyMixMinusBus(peerId);
-      }
-
-      // Disconnect from program bus
-      if (this.programBus) {
-        this.programBus.disconnectParticipant(nodes.compressor, peerId);
-      }
-
-      // Disconnect all nodes
-      nodes.source.disconnect();
-      nodes.gain.disconnect();
-      nodes.analyser.disconnect();
-      nodes.compressor.disconnect();
-
-      // Remove from map
-      this.participantNodes.delete(peerId);
-
-      console.log(`[AudioGraph] Participant ${peerId} removed`);
-
-      this.dispatchEvent(new CustomEvent('participant-removed', {
-        detail: { peerId }
-      }));
-    } catch (error) {
-      console.error(`[AudioGraph] Failed to remove participant ${peerId}:`, error);
-    }
+  setMuted(peerId, muted) {
+    const nodes = this._nodesFor(peerId);
+    if (nodes) this._ramp(nodes.gate.gain, muted ? 0 : 1);
   }
 
   /**
-   * Set participant gain (volume control)
-   * @param {string} peerId - Participant ID
-   * @param {number} value - Gain value (0.0 to 1.0, where 1.0 = unity gain)
+   * @param {string} peerId
+   * @param {number} value - 0..2, where 1 leaves the level alone
    */
   setParticipantGain(peerId, value) {
-    const nodes = this.participantNodes.get(peerId);
-    if (!nodes) {
-      console.warn(`[AudioGraph] Cannot set gain: participant ${peerId} not found`);
-      return;
-    }
-
-    // Clamp value between 0.0 and 2.0 (0dB to +6dB)
-    const clampedValue = Math.max(0.0, Math.min(2.0, value));
-
-    nodes.gain.gain.value = clampedValue;
-    console.log(`[AudioGraph] Set gain for ${peerId}: ${clampedValue}`);
-
-    this.dispatchEvent(new CustomEvent('gain-changed', {
-      detail: { peerId, gain: clampedValue }
-    }));
+    const nodes = this._nodesFor(peerId);
+    if (nodes) this._ramp(nodes.gain.gain, Math.max(0, Math.min(MAX_GAIN, value)));
   }
 
-  /**
-   * Mute participant (set gain to 0)
-   */
-  muteParticipant(peerId) {
-    this.setParticipantGain(peerId, 0.0);
-    console.log(`[AudioGraph] Muted participant: ${peerId}`);
+  /** The isolated track: after mute, before the fader. */
+  getRecordingStream(peerId) {
+    return this._nodesFor(peerId)?.recording.stream || null;
   }
 
-  /**
-   * Unmute participant (restore to unity gain)
-   */
-  unmuteParticipant(peerId) {
-    this.setParticipantGain(peerId, 1.0);
-    console.log(`[AudioGraph] Unmuted participant: ${peerId}`);
-  }
-
-  /**
-   * Get participant gain value
-   */
-  getParticipantGain(peerId) {
-    const nodes = this.participantNodes.get(peerId);
-    return nodes ? nodes.gain.gain.value : null;
-  }
-
-  /**
-   * Get all participant IDs
-   */
-  getParticipants() {
-    return Array.from(this.participantNodes.keys());
-  }
-
-  /**
-   * Get participant count
-   */
-  getParticipantCount() {
-    return this.participantNodes.size;
-  }
-
-  /**
-   * Get the program bus instance
-   */
   getProgramBus() {
     return this.programBus;
   }
 
   /**
-   * Get mix-minus MediaStream for a participant
-   * This is the audio mix that excludes the participant's own voice
-   * @param {string} peerId - Participant ID
-   * @returns {MediaStream|null}
+   * Play a decoded sound clip to everyone.
+   * @param {AudioBuffer} buffer
+   * @returns {AudioBufferSourceNode}
    */
-  getMixMinusStream(peerId) {
-    if (!this.mixMinusManager) {
-      console.warn('[AudioGraph] Mix-minus manager not initialized');
-      return null;
+  playClip(buffer) {
+    const clip = this.audioContext.createBufferSource();
+    clip.buffer = buffer;
+    clip.connect(this.clipBus);
+    clip.start();
+    return clip;
+  }
+
+  /**
+   * Current loudness of everyone.
+   * @returns {Map<string, { level: number, peak: number }>} 0..1; 'program' is the mix
+   */
+  readLevels() {
+    const levels = new Map();
+    if (this.local) levels.set(this.local.peerId, this._measure(this.local.analyser));
+    for (const [peerId, nodes] of this.participantNodes) {
+      levels.set(peerId, this._measure(nodes.analyser));
     }
-    return this.mixMinusManager.getMixMinusStream(peerId);
+    levels.set('program', this._measure(this.programBus.getAnalyser()));
+    return levels;
   }
 
-  /**
-   * Get the mix-minus manager instance
-   */
-  getMixMinusManager() {
-    return this.mixMinusManager;
-  }
-
-  /**
-   * Get participant's recording MediaStream (post-gain, pre-compressor)
-   * @param {string} peerId
-   * @returns {MediaStream|null}
-   */
-  getParticipantRecordingStream(peerId) {
-    const nodes = this.participantNodes.get(peerId);
-    return nodes ? nodes.recordingStream : null;
-  }
-
-  /**
-   * Get participant's analyser node for level metering
-   * @param {string} peerId - Participant ID
-   * @returns {AnalyserNode|null}
-   */
-  getParticipantAnalyser(peerId) {
-    const nodes = this.participantNodes.get(peerId);
-    return nodes ? nodes.analyser : null;
-  }
-
-  /**
-   * Clear all participants from graph
-   */
   clearAll() {
-    console.log('[AudioGraph] Clearing all participants');
-
-    for (const peerId of this.participantNodes.keys()) {
-      this.removeParticipant(peerId);
+    for (const peerId of [...this.participantNodes.keys()]) this.removeParticipant(peerId);
+    if (this.local) {
+      this.programBus.disconnectParticipant(this.local.compressor, this.local.peerId);
+      this._destroyStrip(this.local);
+      this.local = null;
     }
+  }
 
-    // Ensure all mix-minus buses are destroyed
-    if (this.mixMinusManager) {
-      this.mixMinusManager.destroyAll();
-    }
+  _nodesFor(peerId) {
+    return this.local?.peerId === peerId ? this.local : this.participantNodes.get(peerId);
+  }
 
-    this.dispatchEvent(new Event('cleared'));
+  _createStrip(mediaStream) {
+    const ctx = this.audioContext;
+    const source = ctx.createMediaStreamSource(mediaStream);
+    const gate = ctx.createGain();
+    const gain = ctx.createGain();
+    const recording = ctx.createMediaStreamDestination();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 30;
+    compressor.ratio.value = 12;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.25;
+
+    source.connect(gate);
+    gate.connect(recording);
+    gate.connect(gain);
+    gain.connect(analyser);
+    analyser.connect(compressor);
+    return { source, gate, gain, recording, analyser, compressor, mediaStream };
+  }
+
+  _replaceSource(nodes, mediaStream) {
+    nodes.source.disconnect();
+    nodes.source = this.audioContext.createMediaStreamSource(mediaStream);
+    nodes.source.connect(nodes.gate);
+    nodes.mediaStream = mediaStream;
   }
 
   /**
-   * Get audio graph visualization info for debugging
+   * Chromium only pulls audio from a remote WebRTC stream while a media element
+   * is attached to it. This element is permanently muted.
    */
-  getGraphInfo() {
-    const participants = [];
+  _keepAlive(nodes) {
+    nodes.keepAlive = nodes.keepAlive || new Audio();
+    nodes.keepAlive.muted = true;
+    nodes.keepAlive.srcObject = nodes.mediaStream;
+    nodes.keepAlive.play().catch(() => {});
+  }
 
-    for (const [peerId, nodes] of this.participantNodes.entries()) {
-      participants.push({
-        peerId,
-        gain: nodes.gain.gain.value,
-        compressor: {
-          threshold: nodes.compressor.threshold.value,
-          ratio: nodes.compressor.ratio.value,
-          reduction: nodes.compressor.reduction
-        },
-        hasMixMinus: this.mixMinusManager ? this.mixMinusManager.hasMixMinusBus(peerId) : false
-      });
+  _destroyStrip(nodes) {
+    for (const key of ['source', 'gate', 'gain', 'analyser', 'compressor']) nodes[key].disconnect();
+    if (nodes.keepAlive) {
+      nodes.keepAlive.pause();
+      nodes.keepAlive.srcObject = null;
     }
+  }
 
-    return {
-      contextState: this.audioContext ? this.audioContext.state : 'uninitialized',
-      sampleRate: this.audioContext ? this.audioContext.sampleRate : null,
-      participantCount: this.participantNodes.size,
-      participants,
-      programBus: this.programBus ? this.programBus.getInfo() : null,
-      mixMinus: this.mixMinusManager ? this.mixMinusManager.getInfo() : null
-    };
+  _ramp(param, value) {
+    const now = this.audioContext.currentTime;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(value, now + RAMP_SECONDS);
+  }
+
+  _measure(analyser) {
+    if (!analyser._samples) analyser._samples = new Float32Array(analyser.fftSize);
+    const samples = analyser._samples;
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    let peak = 0;
+    for (const sample of samples) {
+      sum += sample * sample;
+      const size = Math.abs(sample);
+      if (size > peak) peak = size;
+    }
+    return { level: Math.min(1, Math.sqrt(sum / samples.length)), peak: Math.min(1, peak) };
   }
 }

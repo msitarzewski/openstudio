@@ -1,0 +1,250 @@
+/**
+ * Recordings made in people's browsers and sent to the station in pieces.
+ *
+ *   node --test tests/test-takes.mjs
+ */
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+
+process.env.JWT_SECRET = 'test-secret';
+const { generateCrewToken, generateRoomToken, verifyToken } = await import('../server/lib/auth.js');
+const { createTakes } = await import('../server/lib/takes.js');
+
+const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
+const dir = mkdtempSync(path.join(os.tmpdir(), 'openstudio-takes-test-'));
+const limits = { pieceBytes: 200000, takeBytes: 300000, takesPerRoom: 8, guestTakes: 3, guestBytes: 300000, zips: 2, downloads: 10, stalledMs: 300, roomBytes: 600000, totalBytes: 2000000, keepMs: 60000 };
+const now = Date.now();
+let onStation = null;
+const options = { dir, verifyToken, limits, clientIp: req => req.headers['x-test-ip'] || req.headers.authorization, isPriority: roomId => roomId === onStation };
+const takes = createTakes(options);
+const server = http.createServer((req, res) => {
+  if (!takes.handle(req, res)) res.writeHead(404).end();
+});
+let base;
+
+before(async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}/api/takes`;
+});
+after(() => {
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function person(roomId, role = 'guest') {
+  const peerId = randomUUID();
+  return { peerId, headers: { Authorization: `Bearer ${generateRoomToken(peerId, roomId, role)}` } };
+}
+
+function send(who, roomId, takeId, offset, body, extra = {}) {
+  const query = new URLSearchParams({ offset, type: 'audio/webm;codecs=opus', startedAt: now, name: 'Nora', ...extra });
+  return fetch(`${base}/${roomId}/${takeId}?${query}`, { method: 'PUT', headers: who.headers, body });
+}
+
+test('pieces are joined in order, and a repeated piece says where to resume', async () => {
+  const roomId = randomUUID();
+  const takeId = randomUUID();
+  const nora = person(roomId);
+  const host = person(roomId, 'host');
+  assert.deepEqual(await (await send(nora, roomId, takeId, 0, 'abc')).json(), { size: 3 });
+
+  const repeated = await send(nora, roomId, takeId, 0, 'abc');
+  assert.equal(repeated.status, 409);
+  assert.equal((await repeated.json()).size, 3);
+
+  await send(nora, roomId, takeId, 3, 'def', { final: '1' });
+  const [take] = (await (await fetch(`${base}/${roomId}`, { headers: host.headers })).json()).takes;
+  assert.deepEqual([take.name, take.size, take.complete, take.peerId], ['Nora', 6, true, nora.peerId]);
+  assert.equal(await (await fetch(`${base}/${roomId}/${takeId}`, { headers: host.headers })).text(), 'abcdef');
+});
+
+test('two copies of the same piece at once are stored once', async () => {
+  const roomId = randomUUID();
+  const takeId = randomUUID();
+  const nora = person(roomId);
+  const results = await Promise.all([1, 2, 3].map(() => send(nora, roomId, takeId, 0, 'abc')));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409, 409]);
+});
+
+test('nobody reaches recordings that are not theirs', async () => {
+  const roomId = randomUUID();
+  const takeId = randomUUID();
+  const nora = person(roomId);
+  await send(nora, roomId, takeId, 0, 'abc');
+
+  assert.equal((await send(person(roomId), roomId, takeId, 3, 'x')).status, 403, 'another guest adds to it');
+  assert.equal((await fetch(`${base}/${roomId}`, { headers: nora.headers })).status, 403, 'a guest lists');
+  assert.equal((await fetch(`${base}/${roomId}/${takeId}`, { headers: nora.headers })).status, 403, 'a guest downloads');
+  const otherHost = person(randomUUID(), 'host');
+  assert.equal((await fetch(`${base}/${roomId}`, { headers: otherHost.headers })).status, 403, 'another show\'s host');
+  assert.equal((await fetch(`${base}/${roomId}`)).status, 401, 'no token');
+  const crew = { Authorization: `Bearer ${generateCrewToken(roomId, randomUUID())}` };
+  assert.equal((await fetch(`${base}/${roomId}`, { headers: crew })).status, 401, 'an outside agent');
+  const host = person(roomId, 'host');
+  assert.equal((await fetch(`${base}/${roomId}/..%2f..%2fsecret`, { headers: host.headers })).status, 404, 'a path trick');
+});
+
+test('sizes and numbers are limited, and a guest cannot pose as the mix', async () => {
+  const roomId = randomUUID();
+  const nora = person(roomId);
+  const takeId = randomUUID();
+  assert.equal((await send(nora, roomId, takeId, 0, Buffer.alloc(limits.pieceBytes + 1))).status, 413);
+  assert.equal((await send(nora, roomId, takeId, 0, Buffer.alloc(200000), { kind: 'mix' })).status, 200);
+  assert.equal((await send(nora, roomId, takeId, 200000, Buffer.alloc(200000))).status, 413);
+  assert.equal((await takes.list(roomId))[0].kind, 'voice');
+  await send(nora, roomId, randomUUID(), 0, 'a');
+  await send(nora, roomId, randomUUID(), 0, 'a');
+  assert.equal((await send(nora, roomId, randomUUID(), 0, 'a')).status, 429);
+  assert.equal((await send(person(roomId, 'host'), roomId, randomUUID(), 0, 'a')).status, 200, 'the host still can');
+  for (const startedAt of [1, now - 3600000, now + 3600000]) {
+    assert.equal((await send(person(randomUUID()), randomUUID(), randomUUID(), 0, 'a', { startedAt })).status, 403);
+    const room = randomUUID();
+    assert.equal((await send(person(room), room, randomUUID(), 0, 'a', { startedAt })).status, 400, 'an impossible start time');
+  }
+  assert.equal((await send(nora, roomId, randomUUID(), 0, 'a', { type: 'text/html' })).status, 400);
+});
+
+test('old shows are deleted, recent ones are not', async () => {
+  const roomId = randomUUID();
+  await send(person(roomId), roomId, randomUUID(), 0, 'abc');
+  await takes.sweep(Date.now());
+  assert.equal((await takes.list(roomId)).length, 1);
+  await takes.sweep(Date.now() + 120000);
+  assert.equal((await takes.list(roomId)).length, 0);
+});
+
+test('tracks come out lined up', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const roomId = randomUUID();
+  const host = person(roomId, 'host');
+  const work = mkdtempSync(path.join(os.tmpdir(), 'openstudio-align-'));
+  try {
+    const source = path.join(work, 'tone.webm');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=700:duration=1', '-c:a', 'libopus', source]);
+    const audio = readFileSync(source);
+    await send(host, roomId, randomUUID(), 0, audio, { startedAt: now - 5000, name: 'Harry', final: '1' });
+    await send(person(roomId), roomId, randomUUID(), 0, audio, { startedAt: now - 3500, name: 'Nora/../x', final: '1' });
+
+    const response = await fetch(`${base}/${roomId}/tracks.zip`, { headers: host.headers });
+    assert.equal(response.status, 200);
+    writeFileSync(path.join(work, 'tracks.zip'), Buffer.from(await response.arrayBuffer()));
+    execFileSync('unzip', ['-q', 'tracks.zip', '-d', 'out'], { cwd: work });
+    const files = readdirSync(path.join(work, 'out')).sort();
+    assert.deepEqual(files, ['01 Harry.flac', '02 Nora_x.flac']);
+
+    // Nora came in 1.5 s later, so that track opens with 1.5 s of silence
+    const { stderr } = spawnSync('ffmpeg', [
+      '-i', path.join(work, 'out', files[1]), '-af', 'silencedetect=noise=-50dB:d=0.5', '-f', 'null', '-'
+    ], { encoding: 'utf8' });
+    const heard = Number(/silence_end: ([\d.]+)/.exec(stderr)[1]);
+    assert.ok(Math.abs(heard - 1.5) < 0.03, `voice starts at ${heard} s`);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('a damaged take does not cost the host the others', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const roomId = randomUUID();
+  const host = person(roomId, 'host');
+  const work = mkdtempSync(path.join(os.tmpdir(), 'openstudio-damaged-'));
+  try {
+    const source = path.join(work, 'tone.webm');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=700:duration=1', '-c:a', 'libopus', source]);
+    await send(host, roomId, randomUUID(), 0, readFileSync(source), { name: 'Harry', final: '1' });
+    await send(person(roomId), roomId, randomUUID(), 0, 'not audio at all', { final: '1' });
+    const response = await fetch(`${base}/${roomId}/tracks.zip`, { headers: host.headers });
+    assert.equal(response.status, 200);
+    writeFileSync(path.join(work, 'tracks.zip'), Buffer.from(await response.arrayBuffer()));
+    const names = execFileSync('unzip', ['-Z1', 'tracks.zip'], { cwd: work, encoding: 'utf8' }).trim().split('\n').sort();
+    assert.equal(names.length, 2);
+    assert.ok(names.some(name => name.endsWith('Harry.flac')));
+    assert.ok(names.some(name => /^damaged\/.*Nora\.webm$/.test(name)));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('guests cannot use up the room that the host needs', async () => {
+  const roomId = randomUUID();
+  const [nora, mark, host] = [person(roomId), person(roomId), person(roomId, 'host')];
+  const piece = Buffer.alloc(150000);
+  assert.equal((await send(nora, roomId, randomUUID(), 0, piece)).status, 200);
+  assert.equal((await send(nora, roomId, randomUUID(), 0, piece)).status, 200);
+  assert.equal((await send(nora, roomId, randomUUID(), 0, 'a')).status, 507, 'one guest');
+  assert.equal((await send(mark, roomId, randomUUID(), 0, piece)).status, 200);
+  assert.equal((await send(mark, roomId, randomUUID(), 0, 'a')).status, 507, 'all guests together');
+  assert.equal((await send(host, roomId, randomUUID(), 0, piece)).status, 200, 'the host');
+  assert.equal((await send(host, roomId, randomUUID(), 0, 'a')).status, 507, 'one show');
+});
+
+test('strangers cannot fill the station, and its own show always has room', async () => {
+  const fill = async (address, count) => (await Promise.all(Array.from({ length: count }, async () => {
+    const roomId = randomUUID();
+    const host = person(roomId, 'host');
+    host.headers['x-test-ip'] = address;
+    return (await send(host, roomId, randomUUID(), 0, Buffer.alloc(150000))).status;
+  }))).filter(status => status === 200).length;
+  const show = randomUUID();
+  const host = person(show, 'host');
+  const takeId = randomUUID();
+  onStation = show;
+  await send(host, show, takeId, 0, 'a');
+  onStation = null; // it has ended; its last pieces are still on their way
+
+  assert.equal(await fill('one', 8), 3, 'one address gets a quarter, also with many uploads at once');
+  for (const address of ['two', 'three', 'four']) await fill(address, 8);
+  assert.equal(await fill('five', 1), 0, 'all strangers together get three quarters');
+  assert.equal((await send(host, show, takeId, 1, Buffer.alloc(150000))).status, 200);
+});
+
+test('a cancelled download leaves nothing behind', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  onStation = randomUUID();
+  const roomId = onStation;
+  const host = person(roomId, 'host');
+  const work = mkdtempSync(path.join(os.tmpdir(), 'openstudio-cancel-'));
+  const left = () => readdirSync(path.join(dir, '.work'));
+  try {
+    const source = path.join(work, 'noise.webm');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=duration=60:sample_rate=48000', '-ac', '2', '-c:a', 'libopus', '-b:a', '16k', source]);
+    await send(host, roomId, randomUUID(), 0, readFileSync(source), { final: '1' });
+    // During the transfer: read a little, then go
+    await new Promise((resolve, reject) => {
+      const request = http.get(`${base}/${roomId}/tracks.zip`, { headers: host.headers }, (response) => {
+        assert.equal(response.statusCode, 200);
+        response.once('data', () => { request.destroy(); resolve(); });
+      }).on('error', reject);
+    });
+    for (let i = 0; i < 40 && left().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(left(), []);
+
+    // Many at once: only the last request is served
+    const statuses = await Promise.all(Array.from({ length: 6 }, async () => {
+      const response = await fetch(`${base}/${roomId}/tracks.zip`, { headers: host.headers });
+      await response.arrayBuffer().catch(() => {});
+      return response.status;
+    }));
+    assert.equal(statuses.filter(status => status === 200).length, 1, statuses.join());
+
+    // Someone who stops reading does not keep others waiting
+    const stalled = await new Promise((resolve, reject) => {
+      http.get(`${base}/${roomId}/tracks.zip`, { headers: { ...host.headers, 'x-test-ip': 'slow' } }, resolve).on('error', reject);
+    });
+    stalled.on('error', () => {}); // never read
+    await new Promise(resolve => setTimeout(resolve, 900));
+    assert.deepEqual(left(), []);
+
+    // Closing the station in the middle
+    const interrupted = fetch(`${base}/${roomId}/tracks.zip`, { headers: host.headers }).then(r => r.status, () => 0);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    await takes.close();
+    assert.notEqual(await interrupted, 200);
+    assert.deepEqual(left(), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

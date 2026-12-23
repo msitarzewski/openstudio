@@ -198,6 +198,12 @@ async function testDuplicatePeerIdRejection() {
   await closeAll(ws1, ws2);
 }
 
+/** Only people in the same room can reach each other. */
+async function shareRoom(host, guest) {
+  const { roomId } = await sendAndWaitFor(host, { type: 'create-or-join-room', roomId: null, role: 'host' }, 'room-created');
+  await sendAndWaitFor(guest, { type: 'create-or-join-room', roomId, role: 'guest' }, 'room-joined');
+}
+
 // Test 3: Offer relay from peer A to peer B
 async function testOfferRelay() {
   const idA = newPeerId();
@@ -212,6 +218,7 @@ async function testOfferRelay() {
     sendAndWaitFor(peerA, { type: 'register', peerId: idA }, 'registered'),
     sendAndWaitFor(peerB, { type: 'register', peerId: idB }, 'registered')
   ]);
+  await shareRoom(peerA, peerB);
 
   // Send offer from A to B (peerB should receive it)
   const offerMessage = {
@@ -254,6 +261,7 @@ async function testAnswerRelay() {
     sendAndWaitFor(peerA, { type: 'register', peerId: idA }, 'registered'),
     sendAndWaitFor(peerB, { type: 'register', peerId: idB }, 'registered')
   ]);
+  await shareRoom(peerA, peerB);
 
   // Send answer from B to A (peerA should receive it)
   const answerMessage = {
@@ -296,6 +304,7 @@ async function testIceCandidateRelay() {
     sendAndWaitFor(peerA, { type: 'register', peerId: idA }, 'registered'),
     sendAndWaitFor(peerB, { type: 'register', peerId: idB }, 'registered')
   ]);
+  await shareRoom(peerA, peerB);
 
   // Send ICE candidate from A to B (peerB should receive it)
   const candidateMessage = {

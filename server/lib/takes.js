@@ -1,0 +1,385 @@
+/**
+ * Takes: recordings made in each person's own browser, before the network
+ * touches them, sent here in pieces while the show runs.
+ *
+ *   GET  /api/takes/clock                     { now }  so browsers can agree on the time
+ *   PUT  /api/takes/:room/:take?offset=N&...  append bytes; 409 { size } says where to resume
+ *   GET  /api/takes/:room                     list (host and co-hosts)
+ *   GET  /api/takes/:room/:take               one take, exactly as recorded
+ *   GET  /api/takes/:room/tracks.zip          every take as FLAC, all starting together
+ *
+ * Every request carries the sender's room token. People can add only to their
+ * own takes. Files are deleted after TAKES_KEEP_DAYS.
+ */
+
+import { execFile } from 'child_process';
+import { createHash } from 'crypto';
+import fs from 'fs/promises';
+import { createReadStream } from 'fs';
+import path from 'path';
+import { pipeline } from 'stream/promises';
+import { promisify } from 'util';
+import archiver from 'archiver';
+import * as logger from './logger.js';
+import { cleanName } from './show.js';
+
+const run = promisify(execFile);
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const EXTENSIONS = { 'audio/webm': 'webm', 'audio/mp4': 'm4a' };
+const MB = 1024 * 1024;
+const SWEEP_MS = 60 * 60 * 1000;
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
+const CONVERT_MS = 10 * 60 * 1000;
+const MAX_SHOW_MS = 24 * 60 * 60 * 1000;
+
+export const LIMITS = {
+  pieceBytes: 8 * MB,
+  takeBytes: 1024 * MB,
+  takesPerRoom: 200,
+  guestTakes: 20,             // for each guest
+  guestBytes: 1024 * MB,
+  roomBytes: Number(process.env.TAKES_MAX_GB || 20) * 256 * MB, // a quarter of the station's space
+  zips: 2,                    // converted at the same time
+  downloads: 10,              // of all tracks, at the same time
+  stalledMs: 60 * 1000,       // a download that does not move for this long is over
+  totalBytes: Number(process.env.TAKES_MAX_GB || 20) * 1024 * MB,
+  keepMs: Number(process.env.TAKES_KEEP_DAYS || 7) * 24 * 60 * 60 * 1000
+};
+
+// Part of the space is kept for those who matter most: the hosts within a show,
+// and the show on the station's own address among all shows.
+const SHARED = 0.75;
+const PER_ADDRESS = 0.25;
+
+class Refusal extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.body = { error: message, ...extra };
+  }
+}
+
+/**
+ * @param {object} deps
+ * @param {string} deps.dir - where recordings are kept
+ * @param {(token: string) => { valid: boolean, payload?: object }} deps.verifyToken
+ * @param {(req: import('http').IncomingMessage) => string} deps.clientIp
+ * @param {(roomId: string) => boolean} [deps.isPriority] - this show is on the station's own address
+ * @param {object} [deps.limits]
+ */
+export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, limits = LIMITS }) {
+  let writing = Promise.resolve(); // one write at a time, so that what was counted is still true
+  const zips = new Map(); // room -> { stop, done, from, converting }
+  const workDir = path.join(dir, '.work');
+  const ready = fs.rm(workDir, { recursive: true, force: true }); // left by a process that was killed
+  let total = null;       // { bytes, byAddress: Map }
+
+  const metaPath = (roomId, takeId) => path.join(dir, roomId, `${takeId}.json`);
+  const audioPath = (roomId, meta) => path.join(dir, roomId, `${meta.takeId}.${EXTENSIONS[meta.mimeType]}`);
+
+  async function readMeta(roomId, takeId) {
+    try {
+      return JSON.parse(await fs.readFile(metaPath(roomId, takeId), 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function writeMeta(roomId, meta) {
+    const target = metaPath(roomId, meta.takeId);
+    await fs.writeFile(`${target}.new`, JSON.stringify(meta), { mode: 0o600 });
+    await fs.rename(`${target}.new`, target); // never leaves a half-written file
+  }
+
+  async function list(roomId) {
+    let names;
+    try {
+      names = await fs.readdir(path.join(dir, roomId));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    const takes = [];
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const meta = await readMeta(roomId, name.slice(0, -5));
+      if (meta) takes.push({ ...meta, size: await sizeOf(audioPath(roomId, meta)) });
+    }
+    return takes.sort((a, b) => a.startedAt - b.startedAt);
+  }
+
+  async function sizeOf(file) {
+    try {
+      return (await fs.stat(file)).size;
+    } catch (error) {
+      if (error.code === 'ENOENT') return 0;
+      throw error;
+    }
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const pieces = [];
+      let size = 0;
+      req.on('data', (piece) => {
+        size += piece.length;
+        if (size > limits.pieceBytes) {
+          reject(new Refusal(413, 'That piece is too large.'));
+          req.removeAllListeners('data');
+          req.resume();
+          return;
+        }
+        pieces.push(piece);
+      });
+      req.on('end', () => resolve(Buffer.concat(pieces)));
+      req.on('error', reject);
+      req.on('close', () => reject(new Refusal(400, 'The upload was cut off.')));
+    });
+  }
+
+  async function append(roomId, takeId, query, person, body, from) {
+    const producer = person.role === 'host' || person.role === 'ops';
+    let meta = await readMeta(roomId, takeId);
+    if (!meta) {
+      const mimeType = String(query.get('type')).split(';')[0];
+      const startedAt = Number(query.get('startedAt'));
+      if (!EXTENSIONS[mimeType] || !Number.isFinite(startedAt) || startedAt < Date.now() - limits.keepMs || startedAt > Date.now() + CLOCK_SLACK_MS) {
+        throw new Refusal(400, 'A new take needs an audio type and a start time.');
+      }
+      const present = await list(roomId);
+      const own = present.filter(take => take.peerId === person.peerId).length;
+      if (!producer && (own >= limits.guestTakes || present.length >= limits.takesPerRoom * SHARED)) throw new Refusal(429, 'You have sent too many takes for this show.');
+      if (present.length >= limits.takesPerRoom) throw new Refusal(429, 'This show has too many takes.');
+      meta = {
+        takeId,
+        peerId: person.peerId,
+        name: cleanName(query.get('name')) || 'Guest',
+        // Only the people running the show hold the finished mix
+        kind: query.get('kind') === 'mix' && producer ? 'mix' : 'voice',
+        mimeType,
+        startedAt,
+        role: person.role,
+        from, // whose share of the station's space this uses
+        complete: false
+      };
+      await fs.mkdir(path.join(dir, roomId), { recursive: true, mode: 0o700 });
+      await writeMeta(roomId, meta);
+    }
+    if (meta.peerId !== person.peerId) throw new Refusal(403, 'That take belongs to someone else.');
+    if (!meta.priority && isPriority(roomId)) {
+      meta.priority = true; // still true for the last pieces, which arrive after the show
+      await writeMeta(roomId, meta);
+    }
+
+    const file = audioPath(roomId, meta);
+    const size = await sizeOf(file);
+    if (Number(query.get('offset')) !== size) throw new Refusal(409, 'Resume from the size given.', { size });
+    if (size + body.length > limits.takeBytes) throw new Refusal(413, 'This take has reached its size limit.');
+    const present = await list(roomId);
+    const sum = (list) => list.reduce((bytes, take) => bytes + take.size, body.length);
+    if (sum(present) > limits.roomBytes * (producer ? 1 : SHARED) ||
+      (!producer && sum(present.filter(take => take.peerId === person.peerId)) > limits.guestBytes)) {
+      throw new Refusal(507, 'This show has used all its room for recordings.');
+    }
+    total ||= await measure();
+    const used = total.byAddress.get(meta.from) || 0;
+    if (total.bytes + body.length > limits.totalBytes ||
+      (!meta.priority && (total.bytes + body.length > limits.totalBytes * SHARED || used + body.length > limits.totalBytes * PER_ADDRESS))) {
+      throw new Refusal(507, 'This station has no room for more recordings.');
+    }
+
+    if (body.length) {
+      await fs.appendFile(file, body, { mode: 0o600 });
+      total.bytes += body.length;
+      total.byAddress.set(meta.from, used + body.length);
+    }
+    if (query.get('final') === '1' && !meta.complete) await writeMeta(roomId, { ...meta, complete: true });
+    return { size: size + body.length };
+  }
+
+  async function measure() {
+    const result = { bytes: 0, byAddress: new Map() };
+    for (const roomId of await fs.readdir(dir).catch(() => [])) {
+      if (!ID.test(roomId)) continue;
+      for (const { from, size } of await list(roomId)) {
+        result.bytes += size;
+        result.byAddress.set(from, (result.byAddress.get(from) || 0) + size);
+      }
+    }
+    return result;
+  }
+
+  /** One at a time for each show: a second click starts over, for whoever asked last. */
+  async function zipFor(roomId, res, from) {
+    const previous = zips.get(roomId);
+    const others = [...zips].filter(([room]) => room !== roomId).map(([, entry]) => entry);
+    if (others.some(entry => entry.from === from)) throw new Refusal(429, 'Another download is still running. Wait until it has finished.');
+    if (others.length >= limits.downloads || others.filter(({ converting }) => converting).length >= limits.zips) {
+      throw new Refusal(503, 'The station is busy preparing other recordings. Try again in a few minutes.');
+    }
+    const stop = new AbortController();
+    res.once('close', () => stop.abort()); // whoever asked has left: stop working
+    const entry = { stop, from, converting: true };
+    entry.done = (async () => {
+      previous?.stop.abort();
+      await previous?.done.catch(() => {});
+      if (!stop.signal.aborted) await sendZip(roomId, res, entry);
+      else if (!res.headersSent) throw new Refusal(503, 'This download was started again somewhere else.');
+    })();
+    zips.set(roomId, entry);
+    try {
+      await entry.done;
+    } finally {
+      if (zips.get(roomId) === entry) zips.delete(roomId);
+    }
+  }
+
+  /** Every take, padded with silence so that they all start at the same moment. */
+  async function sendZip(roomId, res, entry) {
+    const { signal } = entry.stop;
+    const takes = (await list(roomId)).filter(take => take.size > 0);
+    if (!takes.length) throw new Refusal(404, 'There are no recordings for this show.');
+    await ready;
+    await fs.mkdir(workDir, { recursive: true, mode: 0o700 });
+    const work = await fs.mkdtemp(path.join(workDir, 'tracks-'));
+    try {
+      // Recording starts with the host, so a take that claims to be much older
+      // comes from a wrong clock. It is included, but cannot be lined up.
+      const first = Math.min(...takes.filter(take => take.kind === 'mix').map(take => take.startedAt));
+      const plausible = ({ startedAt }) => !Number.isFinite(first) ||
+        (startedAt > first - CLOCK_SLACK_MS && startedAt < first + MAX_SHOW_MS);
+      const start = Math.min(...takes.filter(plausible).map(take => take.startedAt));
+      const files = [];
+      for (const [index, take] of takes.entries()) {
+        const label = take.kind === 'mix' ? 'Full show' : take.name;
+        const name = `${String(index + 1).padStart(2, '0')} ${label.replace(/[^\p{L}\p{N} _-]+/gu, '_')}.flac`;
+        const file = path.join(work, `${index}.flac`);
+        const delay = plausible(take) ? Math.round(take.startedAt - start) : 0;
+        try {
+          await run('ffmpeg', [
+            '-v', 'error', '-i', audioPath(roomId, take),
+            '-af', `adelay=${delay}:all=1`,
+            '-ar', '48000', '-c:a', 'flac', file
+          ], { signal, timeout: CONVERT_MS });
+          files.push({ file, name });
+        } catch (error) {
+          if (signal.aborted) break;
+          // One damaged take must not cost the host all the others.
+          logger.warn(`Take ${take.takeId} could not be converted:`, error.message.slice(0, 300));
+          files.push({ file: audioPath(roomId, take), name: `damaged/${name.replace(/flac$/, EXTENSIONS[take.mimeType])}` });
+        }
+      }
+      if (signal.aborted) throw new Refusal(503, 'This download was stopped.');
+      if (files.every(({ name }) => name.startsWith('damaged/'))) throw new Refusal(422, 'These recordings are damaged.');
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': 'attachment; filename="openstudio-tracks.zip"',
+        'Cache-Control': 'no-store'
+      });
+      entry.converting = false;
+      const zip = archiver('zip', { store: true }); // FLAC does not compress further
+      for (const { file, name } of files) zip.file(file, { name });
+      zip.finalize().catch(() => {}); // pipeline reports what goes wrong
+      let moved = -1;
+      const watch = setInterval(() => {
+        const sent = (res.socket?.bytesWritten || 0) - (res.socket?.writableLength || 0);
+        if (sent === moved) entry.stop.abort();
+        moved = sent;
+      }, limits.stalledMs);
+      try {
+        await pipeline(zip, res, { signal });
+      } catch (error) {
+        zip.abort();
+        res.destroy();
+        if (!signal.aborted) throw error;
+      } finally {
+        clearInterval(watch);
+      }
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
+  }
+
+  function inTurn(work) {
+    const turn = writing.then(work);
+    writing = turn.catch(() => {});
+    return turn;
+  }
+
+  /** Enough to tell addresses apart, without keeping the addresses themselves. */
+  const addressOf = (req) => createHash('sha256').update(`takes ${clientIp(req)}`).digest('base64url').slice(0, 16);
+
+  async function answer(req, res, url) {
+    const reply = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    const [roomId, item, ...rest] = url.pathname.slice('/api/takes/'.length).split('/');
+    if (req.method === 'GET' && roomId === 'clock' && !item) return reply(200, { now: Date.now() });
+
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+    const { valid, payload } = token ? verifyToken(token) : { valid: false };
+    if (!valid || payload.type !== 'room') throw new Refusal(401, 'A room token is needed.');
+    if (!ID.test(roomId) || payload.roomId !== roomId) throw new Refusal(403, 'That token is for another show.');
+    if (rest.length) throw new Refusal(404, 'Not found.');
+
+    if (req.method === 'PUT' && ID.test(item || '')) {
+      const body = await readBody(req);
+      return reply(200, await inTurn(() => append(roomId, item, url.searchParams, payload, body, addressOf(req))));
+    }
+
+    if (req.method !== 'GET') throw new Refusal(405, 'Not allowed.');
+    if (payload.role !== 'host' && payload.role !== 'ops') throw new Refusal(403, 'Only the host can do that.');
+    if (!item) return reply(200, { takes: await list(roomId) });
+    if (item === 'tracks.zip') return zipFor(roomId, res, addressOf(req));
+
+    const meta = ID.test(item) && await readMeta(roomId, item);
+    if (!meta) throw new Refusal(404, 'Not found.');
+    const file = audioPath(roomId, meta);
+    res.writeHead(200, {
+      'Content-Type': meta.mimeType,
+      'Content-Length': await sizeOf(file),
+      'Cache-Control': 'no-store'
+    });
+    await pipeline(createReadStream(file), res).catch(() => res.destroy());
+  }
+
+  /** Delete shows that nobody has added to for a while. */
+  async function sweep(now = Date.now()) {
+    for (const roomId of await fs.readdir(dir).catch(() => [])) {
+      if (!ID.test(roomId)) continue;
+      const folder = path.join(dir, roomId);
+      const times = await Promise.all((await fs.readdir(folder)).map(async f => (await fs.stat(path.join(folder, f))).mtimeMs));
+      if (now - Math.max(0, ...times) > limits.keepMs) await fs.rm(folder, { recursive: true, force: true });
+    }
+    total = null;
+  }
+
+  const tidy = () => inTurn(() => sweep()).catch(error => logger.warn('Could not tidy old recordings:', error.message));
+  const timer = setInterval(tidy, SWEEP_MS);
+  timer.unref();
+  tidy();
+
+  return {
+    sweep: (now) => inTurn(() => sweep(now)),
+    list,
+    /** Stop what is running and clear up after it. */
+    async close() {
+      clearInterval(timer);
+      for (const { stop } of zips.values()) stop.abort();
+      await Promise.allSettled([...zips.values()].map(({ done }) => done));
+    },
+    /** @returns {boolean} whether this request was ours */
+    handle(req, res) {
+      if (!req.url.startsWith('/api/takes/')) return false;
+      answer(req, res, new URL(req.url, 'http://studio')).catch((error) => {
+        if (!(error instanceof Refusal)) logger.error('Takes request failed:', error.message);
+        if (res.headersSent) return res.destroy();
+        res.writeHead(error.status || 500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(error.body || { error: 'The recording could not be handled.' }));
+      });
+      return true;
+    }
+  };
+}
