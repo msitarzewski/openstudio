@@ -73,17 +73,13 @@ git remote add upstream https://github.com/msitarzewski/openstudio.git
 # 4. Create development environment
 cp .env.example .env
 cd server && npm install && cd ..
-cd web && npm install && cd ..
 
-# 5. Start development infrastructure
-./dev.sh
+# 5. Start the studio
+npm run dev
 
-# 6. In another terminal, start web client
-cd web && python3 -m http.server 8086
-
-# 7. Verify everything works
+# 6. Verify everything works
 curl http://localhost:6736/health  # Should return {"status":"ok"}
-open http://localhost:8086          # Browser should load studio interface
+open http://localhost:6736          # Browser should load studio interface
 ```
 
 ### Familiarize Yourself with the Codebase
@@ -102,7 +98,7 @@ open http://localhost:8086          # Browser should load studio interface
 3. **Run the automated tests**:
    ```bash
    ./run-pre-validation.sh
-   # All 6 tests should pass
+   # Every suite should pass
    ```
 
 ---
@@ -208,7 +204,7 @@ Docker service issues.
 ```bash
 # 1. Run automated tests
 ./run-pre-validation.sh
-# All 6 tests must pass
+# Every suite must pass
 
 # 2. Test manually
 # - Create a room, join from multiple browsers
@@ -271,10 +267,10 @@ openstudio/
 - `signaling-client.js`: WebSocket client with auto-reconnection
 - `rtc-manager.js`: RTCPeerConnection manager
 - `connection-manager.js`: Perfect Negotiation and retry logic
-- `audio-graph.js`: Per-participant routing with Web Audio API
-- `mix-minus.js`: Phase-inversion algorithm for professional audio
+- `audio-graph.js`: Every sound in the studio, including each person's mix-minus
 - `program-bus.js`: Unified stereo mixing
-- `main.js`: Application orchestration
+- `studio.js`: The whole studio without an interface
+- `ui/`: The interface
 
 ---
 
@@ -361,14 +357,12 @@ try {
 **JSDoc for Public APIs**:
 ```javascript
 /**
- * Add return feed track to peer connection
- * This triggers the 'negotiationneeded' event which handles renegotiation automatically
- *
- * @param {string} remotePeerId - Remote peer identifier
- * @param {MediaStream} mixMinusStream - Mix-minus audio stream (all participants except remotePeerId)
- * @throws {Error} If peer connection not found or stream is null
+ * Hold a mix just under full scale; anything quieter passes unchanged.
+ * @param {BaseAudioContext} context
+ * @param {AudioNode} input
+ * @returns {AudioNode} connect this onward
  */
-addReturnFeedTrack(remotePeerId, mixMinusStream) {
+export function createLimiter(context, input) {
   // Implementation
 }
 ```
@@ -399,13 +393,12 @@ if (offerCollision) {
 // audio-graph.js
 export class AudioGraph { }
 
-// mix-minus.js
-export class MixMinusManager { }
+// program-bus.js
+export class ProgramBus { }
 
 // ❌ Bad
 // audio.js
 export class AudioGraph { }
-export class MixMinusManager { }
 export class ProgramBus { }
 ```
 
@@ -416,10 +409,10 @@ web/js/
 ├── rtc-manager.js            # WebRTC peer connections
 ├── connection-manager.js     # Connection orchestration
 ├── audio-context-manager.js  # AudioContext lifecycle
-├── audio-graph.js            # Participant routing
-├── mix-minus.js              # Mix-minus calculation
+├── audio-graph.js            # Participant routing and mix-minus
 ├── program-bus.js            # Program bus mixing
-└── main.js                   # Application entry point
+├── studio.js                 # The studio, without any interface
+└── ui/                       # The interface; app.js is the entry point
 ```
 
 ---
@@ -453,7 +446,7 @@ async function runTest() {
   });
 
   // Test your feature
-  await page.goto('http://localhost:8086/');
+  await page.goto('http://localhost:6736/');
   // ... test steps ...
 
   await browser.close();

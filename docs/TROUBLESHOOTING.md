@@ -69,7 +69,7 @@ Open browser DevTools (F12) and check the Console tab:
 ```bash
 ./run-pre-validation.sh
 
-# Expected: 6 passed, 0 failed
+# Expected: All suites passed
 # If tests fail, check output for specific error messages
 ```
 
@@ -350,51 +350,32 @@ Browser console will show:
    - If denied, browser will show permission icon in address bar
    - Click and grant microphone permission
 
-3. **Audio routing issue**:
-   ```javascript
-   // Check if participant was added to audio graph
-   window.audioGraph.getGraphInfo().participantCount
-   // Should match number of remote peers (not including self)
-   ```
+3. **Connection problem**:
+   - Look at the person's tile. "Good connection" means their sound can arrive
+   - If it says it is reconnecting, see the WebRTC section
 
 ### Echo or Feedback
 
 **Symptom**: Participants hear themselves with delay, creating echo/feedback
 
-**Diagnosis**:
-
-1. **Check mix-minus system**:
-   ```javascript
-   // Browser console:
-   window.audioGraph.getMixMinusManager().getInfo()
-   // Should show buses for each participant
-   ```
-
-2. **Check return feed playback**:
-   ```javascript
-   window.returnFeedManager.getInfo()
-   // Should show return feeds for each participant
-   ```
+Each browser builds its own mix: everybody except the person using it. Nobody
+sends your own voice back to you, so an echo almost always comes from the air
+in someone's room.
 
 **Causes and Solutions**:
 
-1. **Mix-minus not created**:
-   - Mix-minus buses should auto-create when peer joins
-   - Check: `[MixMinus] Creating mix-minus bus for <peerId>`
-   - If not created, bug in audio-graph.js
+1. **Speakers instead of headphones**:
+   - Someone's microphone picks up their speakers and sends your voice back
+   - Mute people one at a time. When the echo stops, you found them
+   - **Solution**: They use headphones or earbuds
 
-2. **Return feed not sent**:
-   - Return feeds should be sent 500ms (polite) or 2500ms (impolite) after peer joins
-   - Check: `[App] Adding return feed track for <peerId>`
-   - If "Connection not ready", wait for WebRTC connection to complete
-
-3. **Speakers instead of headphones**:
-   - Microphone picking up speaker output creates feedback loop
-   - **Solution**: Use headphones or earbuds
-
-4. **Multiple audio sources**:
-   - Ensure only one browser tab is active per participant
+2. **The same person joined twice**:
    - Close duplicate tabs
+
+3. **Listening to the live show in the studio**:
+   - The listener page runs a few seconds behind. Mute it while you are on air
+
+To measure what a person hears, use the audio lab: `npm run lab`.
 
 ### Audio Quality Issues
 
@@ -546,12 +527,10 @@ curl -u source:hackme -X PUT -H "Content-Type: audio/ogg" \
 
 2. **Credentials incorrect**:
    - Default: source/hackme (in docker-compose.yml)
-   - Check `icecast-streamer.js` for hard-coded credentials
    - Should match `ICECAST_SOURCE_PASSWORD` in docker-compose.yml
 
 3. **Browser console errors**:
    ```
-   [IcecastStreamer] Failed to connect: NetworkError
    [StreamEncoder] MediaRecorder error
    ```
    - Check browser supports MediaRecorder with Opus
@@ -679,8 +658,8 @@ window.performance.memory
    - If participants leaving don't reduce memory, report bug
 
 2. **Too many tracks**:
-   - Each peer sends 2 streams (mic + return feed)
-   - 10 peers = 20 streams
+   - Each browser sends its microphone to every other person
+   - 10 people = 9 connections in every browser
    - This is expected behavior
 
 3. **Chrome task manager**:
@@ -779,7 +758,7 @@ console.log('Browser support:', supported);
 
 ```bash
 # Run individual test for detailed output
-node tests/test-webrtc.mjs
+npm run test:studio
 
 # Check infrastructure
 docker compose ps  # All should be "running" and "healthy"
@@ -896,7 +875,7 @@ docker compose build --no-cache --progress=plain
 2. **Automated Tests**:
    ```bash
    # Tests document expected behavior
-   cat tests/test-return-feed.mjs  # Example of complete workflow
+   cat tests/test-studio.mjs  # A whole show, from going live to the recordings
    ```
 
 3. **Memory Bank**:
@@ -968,18 +947,7 @@ cd web && npm install && cd ..
 ./dev.sh
 ```
 
-**Temporary Disable Features** (for debugging):
-
-```javascript
-// Disable volume meter (reduce CPU)
-// web/js/main.js, comment out:
-// this.volumeMeter.startAnimation();
-
-// Disable return feeds (simplify audio)
-// web/js/main.js, comment out return feed logic
-
-// Test with minimal setup first, add features incrementally
-```
+**Hear exactly what each person hears**: `npm run lab` serves the studio with test tones in place of microphones. See `tests/lab/tone-mic.js`.
 
 ---
 

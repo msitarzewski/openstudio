@@ -9,10 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **One click to broadcast.** "Go live" opens the microphone, goes on air and records. The server passes the show on to listeners itself; Icecast is optional.
+- **Green room, co-hosts and invite links**, with roles, mute and levels enforced by the server.
+- **Every voice recorded in its owner's browser** and uploaded in pieces, so bad internet does not reach the recording.
+- **Episode editor**: cut audio by cutting text, remove ums and long pauses, add chapters, export a -16 LUFS MP3, publish to `/podcast.xml`.
+- **AI crew members** that follow the show and suggest, and **live captions**.
+- **A permanent station address** with a schedule, and friends that can carry each other's live shows.
+
 - **`setup-ai.sh`** one-shot bootstrap script for the AI pipeline. It clones and builds `whisper.cpp`, downloads the default Whisper model into `models/`, and prompts for LLM provider settings in `.env`. Thanks to @avezou (#12).
 - **Regression tests for the AI bootstrap** in `tests/test-setup-ai.sh`, covering interrupted model downloads and `.env` files holding shell-hostile secrets, alongside the original happy path.
 
+### Changed
+
+- **Each browser makes its own mix-minus.** Return feeds are gone, and with them the lost-feed problem of issue #16.
+- **`npm start` now reads `.env`.** Behind a proxy, set `TRUST_PROXY`.
+- Recordings are deleted after 7 days, unpublished episodes after 90. Both can be changed in `.env`.
+
+### Removed
+
+- `/api/export/*` and `/api/capabilities`. The episode editor replaces them.
+
 ### Fixed
+
+- **Muting in the green room now holds** when the host brings you in, and through a station restart.
 
 - **Interrupted model downloads are no longer cached as success.** `setup-ai.sh` wrote the 1.5 GB model straight to its final path, so a dropped transfer left a truncated file that every later run accepted as valid — and because `capabilities.js` detects the model with a bare `existsSync`, the UI would un-gate Transcribe over a corrupt model. Downloads now land in `models/ggml-medium.bin.part`, are size-checked, and only then renamed into place.
 - **`setup-ai.sh` no longer sources `.env` as shell.** Sourcing executed the file, so a `JWT_SECRET` containing `$` aborted the script under `set -u` and a value with spaces ran as a command. Only the three `LLM_*` keys are read now, and unrelated secrets are left untouched.

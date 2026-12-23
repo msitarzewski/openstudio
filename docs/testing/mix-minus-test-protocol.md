@@ -22,9 +22,9 @@
 
 **Infrastructure:**
 - OpenStudio server running and accessible
-- Signaling server operational (port 3000)
+- Signaling server operational (port 6736)
 - STUN/TURN servers configured (coturn running)
-- Web client accessible via HTTP (port 8086)
+- Web client accessible via HTTP (port 6736)
 
 ### Pre-Test Validation
 
@@ -32,20 +32,20 @@
 
 ```bash
 # 1. Check signaling server
-curl http://localhost:3000/health
+curl http://localhost:6736/health
 # Expected: {"status":"ok","uptime":N}
 
 # 2. Check station API
-curl http://localhost:3000/api/station
+curl http://localhost:6736/api/station
 # Expected: JSON with station config
 
 # 3. Verify web server
-curl http://localhost:8086
+curl http://localhost:6736
 # Expected: HTML page
 
 # 4. Run automated test suite
-timeout 60 node test-return-feed.mjs
-# Expected: All tests passing
+./run-pre-validation.sh
+# Expected: All suites passed
 ```
 
 ## Test Setup
@@ -78,7 +78,7 @@ timeout 60 node test-return-feed.mjs
    - Keep chrome://webrtc-internals open in separate tab
 
 2. **Host 1 creates room:**
-   - Navigate to http://localhost:8086 (or server URL)
+   - Navigate to http://localhost:6736 (or server URL)
    - Click "Start Session"
    - Share room URL (with #room-id) to all participants
 
@@ -532,8 +532,8 @@ After completing testing, document results:
 ## Configuration
 
 - **Browser**: Chrome XX.X.X
-- **Server**: http://localhost:8086
-- **Signaling**: ws://localhost:3000
+- **Server**: http://localhost:6736
+- **Signaling**: ws://localhost:6736
 - **TURN**: coturn (localhost:3478)
 
 ## Test Results

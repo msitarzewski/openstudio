@@ -16,9 +16,9 @@ Somewhere right now, a community radio host is calculating whether they can affo
 
 OpenStudio exists because broadcasting should not require permission. No account creation. No monthly invoice. No terms of service between you and your audience. You clone a repo, you start broadcasting. Your station runs on your hardware. Your audio never touches a server you don't control.
 
-This is a broadcast studio built the way radio was meant to work — direct, unmediated, yours. Vanilla JavaScript. Web Audio API. No framework, no build step, no dependency you didn't choose. Self-host it on a Raspberry Pi, a $5 VPS, a closet server at the back of your hackerspace. The entire client is under 50KB. If you can run Node, you can run a station — rent free.
+This is a broadcast studio built the way radio was meant to work — direct, unmediated, yours. Vanilla JavaScript. Web Audio API. No framework, no build step, no dependency you didn't choose. Self-host it on a Raspberry Pi, a $5 VPS, a closet server at the back of your hackerspace. If you can run Node, you can run a station — rent free.
 
-Connect guests over WebRTC mesh. Mix-minus gives every participant broadcast-quality monitoring — the same technique used in professional studios, now running in a browser tab. Stream to unlimited listeners through Icecast. Record every voice on its own track for post-production. No platform stands between your signal and the world.
+Connect guests over WebRTC mesh. Mix-minus lets everybody hear everybody but themselves — the same technique used in professional studios, now running in a browser tab. Stream to your listeners straight from your own server. Record every voice on its own track, edit the show like a text, and publish it to your own feed. No platform stands between your signal and the world.
 
 ---
 
@@ -27,189 +27,95 @@ Connect guests over WebRTC mesh. Mix-minus gives every participant broadcast-qua
 ```bash
 git clone https://github.com/msitarzewski/openstudio.git
 cd openstudio && npm install && npm start
-# Open http://localhost:6736
+# Open http://localhost:6736 and click GO LIVE
 ```
 
-One command. One process. One port.
+One command, one process, one port. No Docker, no Icecast, no account. One click opens your microphone, puts you on air and starts recording.
 
-## Why OpenStudio?
+Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker run -p 6736:6736 -v openstudio-data:/data openstudio`
 
-| | OpenStudio | Riverside | Zencastr | StreamYard |
-|---|---|---|---|---|
-| **Price** | Free / self-host | $29/mo | $20/mo | $25/mo |
-| **Recording** | Per-track WAV + mix | Per-track | Per-track | Mix only |
-| **Self-hosted** | Yes | No | No | No |
-| **Privacy** | Zero tracking | Cloud-dependent | Cloud-dependent | Cloud-dependent |
-| **Max participants** | 15 (mesh) | 8 | 15 | 10 |
-| **Setup time** | 30 seconds | Account + payment | Account + payment | Account + payment |
-| **Open source** | MIT | No | No | No |
+> Browsers only allow microphones on `localhost` or over **https**. To have guests from elsewhere, put the studio behind a proxy such as Caddy (see `deploy/`), and set `TRUST_PROXY=1`.
 
-## How It Works
+## What you get
+
+**A show anyone can run**
+- **One click to air.** Listeners get a plain web player, straight from your own server.
+- **Guests need a link, nothing else.** They wait in a green room until you bring them in.
+- **Everybody hears everybody but themselves.** That is mix-minus, and the test suite proves it with five real browsers: each voice arrives exactly once, and never your own.
+- Faders and mutes that hold for everyone, sound clips, co-hosts, and up to about 15 people.
+- **It survives real life.** Reload the page, lose the connection, or restart the server in the middle of a show: people keep talking and the show picks itself up.
+
+**Recordings worth keeping**
+- Every guest is recorded **in their own browser**, before the internet can damage the sound, and sent to your station in the background. A closed laptop or a crash loses nothing: the rest arrives when that browser comes back.
+- Download everyone as separate tracks, already lined up.
+
+**Edit the audio by editing the text**
+- After the show, read it. Delete a sentence and it is gone from the audio. Take out the ums, shorten long pauses, add chapters. Nothing is ever destroyed.
+- One button makes a finished MP3 at podcast loudness, with chapters. One more publishes it to **your own podcast feed**, `/podcast.xml`.
+
+**A station, not only a studio**
+- One address for your audience that never changes: `/listen.html`. It carries your live show, and between shows it replays your episodes, in step for everyone who tunes in.
+- **Friends, not a platform.** Recommend other stations by their address and, if both agree, carry each other's live shows when you have none. Every station signs with its own key; there is no directory and no company in the middle.
+- A schedule, also as a calendar people can subscribe to: `/station.ics`.
+
+**A crew that watches the desk**
+- A built-in crew notices what a busy host misses: someone too quiet, clipping, muted while talking, or waiting at the door. It suggests; you press the button.
+- Invite any AI agent (Claude, Gemini, Copilot, a shell script) with a token. It can watch, read along with what is being said, and suggest. It cannot touch the show.
+- **Live captions**, made on your own machine, for your listeners too.
+
+**Yours**
+- Vanilla JavaScript, no framework, no build step, no tracking, no CDN. Transcription runs on your own machine.
+
+## Optional extras
+
+| For | You need |
+|---|---|
+| Lined-up tracks, finished episodes | `ffmpeg` (`brew install ffmpeg`, `apt install ffmpeg`) |
+| Transcripts, editing by text | `./setup-ai.sh`: builds [whisper.cpp](https://github.com/ggerganov/whisper.cpp) and downloads a model (about 1.5 GB) |
+| Suggested titles, summaries and chapters | any OpenAI-compatible model; LM Studio or Ollama on your own machine by default |
+| Guests behind strict company networks | a TURN server, set in `station-manifest.json` |
+| An existing Icecast | `ICECAST_ENABLED=1` |
+
+Without them everything else works, and the studio says in plain words what is missing.
+
+Settings live in `.env`; [`.env.example`](.env.example) explains each one.
+
+### Publishing
+
+Your station has a key, shown in the log at first start and kept in `data/station-key`. You need it once per browser to publish an episode or put a show on the station's address. Everyone else can run a show and edit their own recording, but only you speak for the station.
+
+### Inviting an agent
+
+In the Crew panel choose **Add an AI crew member** and paste the instructions into your agent. The three endpoints are described in [`server/lib/studio-api.js`](server/lib/studio-api.js).
+
+## How it works
 
 ```mermaid
 flowchart TB
-    subgraph Browsers["Browsers — peer-to-peer over WebRTC mesh"]
-        direction LR
-        B1["🎙️ Host"]
-        B2["🎙️ Caller"]
-        B3["🎙️ Caller"]
-        B1 <--> B2
-        B2 <--> B3
-        B1 <--> B3
+    subgraph Browsers["Everyone's browser"]
+        Mic["🎙️ Microphone"] --> Out["Your voice, once,<br/>to each other person"]
+        Mic --> Take["Local recording<br/>kept safe until sent"]
+        In["Everyone else"] --> Monitor["Your headphones<br/>everybody but you"]
     end
-
-    subgraph Studio["Inside each browser"]
-        WebAudio["Web Audio Graph<br/>Mix-Minus + Program Bus"]
-        Rec["MediaRecorder<br/>per-track + program mix"]
-        UI["Capability-gated UI<br/>modal explains missing prereqs"]
+    Host["Host's browser<br/>PROGRAM: everybody"] -->|live mix| Relay
+    Take -->|in the background| Takes
+    subgraph Station["Your station: one Node process"]
+        Relay["Live relay"]
+        Takes["Recordings"] --> Editor["Transcript and editor"] --> Feed["MP3 and podcast feed"]
+        Crew["Crew API"]
     end
-
-    subgraph Signaling["Signaling Server (Node, ~6736)"]
-        WS["WebSocket<br/>JWT rooms · RBAC · rate limits"]
-        Static["Static files + listener proxy"]
-        Caps["/api/capabilities"]
-        Export["/api/export/<br/>clean · zip · transcribe · show-notes"]
-    end
-
-    subgraph AI["Optional AI Tooling — capability-gated"]
-        FF["ffmpeg<br/>silencedetect · loudnorm · MP3"]
-        Whisper["whisper.cpp<br/>on-device transcription"]
-        LLM["OpenAI-compatible LLM<br/>LM Studio · Ollama · OpenAI · Groq"]
-    end
-
-    Icecast[("Icecast<br/>broadcast to listeners")]
-
-    Browsers <-->|signaling| WS
-    Browsers --> WebAudio
-    WebAudio --> Rec
-    UI -.reads.-> Caps
-    Rec -->|upload| Export
-    Export --> FF
-    Export --> Whisper
-    Export --> LLM
-    WebAudio -->|live source| Icecast
-    Static -->|/stream/*| Icecast
-    Icecast --> Listeners[["📻 Listeners<br/>(unlimited, anywhere)"]]
+    Relay --> Listeners[["📻 Listeners"]]
+    Feed --> Listeners
+    Agents["🤖 Agents"] <-->|watch and suggest| Crew
 ```
 
-Mix-minus is a broadcast engineering standard — each participant hears everyone except themselves. No echo, no feedback. Professional studios have done this with hardware for decades. OpenStudio does it in the browser with the Web Audio API. Everything outside the green AI box is required; the AI tooling is optional and the UI tells you exactly what's missing if you click a gated feature.
-
-## Features
-
-**Broadcast core**
-- WebRTC mesh — peer-to-peer audio, no media server, up to ~15 participants
-- Mix-minus per participant — O(N) phase-inversion, broadcast-standard monitoring with zero echo
-- Per-participant gain, mute, and segmented LED level meters with waveform oscilloscope
-- Microphone input selector — enumerates all OS audio devices
-- Icecast streaming — broadcast to unlimited listeners through your own domain
-- WebSocket streaming fallback for Safari (browsers without ReadableStream upload)
-- Listener proxy at `/stream/*` so the entire app runs on a single port
-
-**Recording & post-production**
-- Multi-track recording — per-voice WAV/WebM + program mix, all captured client-side
-- Single-zip bundle download for the whole session
-- Audio cleaning pipeline — silence detection, filler-word splice, two-pass loudness normalization to −16 LUFS *(requires ffmpeg + whisper.cpp for the splice transcript)*
-- Raw or Clean export with WAV / WebM / MP3 (podcast-ready) output *(MP3 requires ffmpeg)*
-
-**Optional AI tooling** — capability-gated, runs on your hardware, see setup below
-- On-device transcription via whisper.cpp — no cloud API, no third party *(requires whisper.cpp + Whisper model + ffmpeg)*
-- LLM-generated show notes — episode title, summary, timestamped segment markers *(requires transcription + any OpenAI-compatible LLM endpoint)*
-- Markdown export — copy to clipboard or download as `.md`
-- Gated features show as disabled with an info icon and a setup modal — never a cryptic error
-
-**Security & ops**
-- JWT room tokens (24 h) and scoped invite tokens (4 h)
-- Role-based access — host, ops, guest (caller) with producer-authoritative mute
-- 256 KB WebSocket message cap, per-IP connection limit, sliding-window rate limits
-- CORS allowlist (open by default for dev), hardened security headers, sanitized listener proxy
-- Self-hosted variable fonts (Inter, JetBrains Mono, Space Grotesk) — no Google Fonts CDN dependency
-
-**Zero dependencies in the browser** — vanilla JavaScript, Web Audio API, no framework, no build step. The entire client is under 50 KB.
-
-## Optional AI Tooling
-
-OpenStudio includes a complete post-production pipeline — transcription, show notes, MP3 export. It's **optional**: broadcasting, recording, per-track downloads, and zip bundles all work without any of this. AI features ship enabled by default but are **capability-gated** — when a prerequisite is missing, the button shows as disabled with an info icon. Click it and a modal explains exactly what to install. Nothing is removed from the UI, nothing fails with a cryptic stack trace.
-
-### Prerequisites
-- `ffmpeg` and `ffprobe` on your `PATH` (most package managers ship both: `brew install ffmpeg`, `apt install ffmpeg`)
-- `cmake` on your `PATH` for the `whisper.cpp` build
-- ~1.5 GB free disk space for the default Whisper model
-
-### One-shot AI setup
-
-```bash
-./setup-ai.sh
-```
-
-The script clones and builds `whisper.cpp`, downloads `models/ggml-medium.bin`, and prompts for your LLM provider so `.env` is ready for show notes.
-
-It's safe to re-run. Each step is skipped if it's already done, and a download interrupted partway through is discarded rather than left half-written, so a second run picks up cleanly. The `whisper.cpp/` checkout and the model file are local build artifacts — both are gitignored and neither is tracked by this repo.
-
-You can swap the model manually if you want — `ggml-tiny.bin` (~75 MB) is faster but less accurate; `ggml-large.bin` is the other direction. The server looks for `models/ggml-medium.bin` by default.
-
-### LLM Provider Examples
-
-Show notes call any **OpenAI-compatible** chat completions API. Configure via `.env`. Local providers need no API key; cloud providers require `LLM_API_KEY`.
-
-**LM Studio** (default — nothing to configure):
-```bash
-# LM Studio runs at localhost:1234 by default; OpenStudio assumes this.
-# Just start LM Studio and load a chat model. No env vars required.
-```
-
-**Ollama** (with the OpenAI-compatible shim):
-```bash
-LLM_BASE_URL=http://localhost:11434/v1
-LLM_MODEL=llama3.3
-```
-
-**OpenAI**:
-```bash
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
-LLM_API_KEY=sk-...
-```
-
-**Together AI**:
-```bash
-LLM_BASE_URL=https://api.together.xyz/v1
-LLM_MODEL=meta-llama/Llama-3.3-70B-Instruct-Turbo
-LLM_API_KEY=...
-```
-
-**Groq**:
-```bash
-LLM_BASE_URL=https://api.groq.com/openai/v1
-LLM_MODEL=llama-3.3-70b-versatile
-LLM_API_KEY=gsk_...
-```
-
-**Anthropic** — the direct Messages API is not OpenAI-compatible. Run a shim like [`anthropic-openai-compat`](https://github.com/jaykchen/anthropic-openai-compat) or [`litellm`](https://github.com/BerriAI/litellm) in front of it, then point `LLM_BASE_URL` at the shim.
-
-### Feature Gating
-
-AI features are visible in the UI by default. The server publishes a `GET /api/capabilities` snapshot reporting which prerequisites are actually present — ffmpeg, ffprobe, whisper.cpp binary, Whisper model file, configured LLM endpoint. The frontend reads this on load and disables any button whose prereqs are missing. Clicking a gated button opens a modal with the exact install commands. No hidden flags, no "feature available in pro" dark patterns — capability is derived from what your runtime can actually do.
-
-### What happens without AI setup
-
-Transcribe, Show Notes, and MP3 export show as disabled until their prereqs are met — clicking them opens the install modal. Every other feature — live broadcast, recording, per-track download, zip bundle, Icecast streaming — works without any AI setup.
-
-## Try It
-
-1. Open **[openstudio.zerologic.com](https://openstudio.zerologic.com)**
-2. Enter a station name and click **Start Broadcast**
-3. Allow microphone access when prompted
-4. Share the invite URL with a co-host (or open it in a second browser tab)
-5. Talk — you'll hear each other with zero echo thanks to mix-minus
-6. Hit **Record** to capture per-voice tracks, then **Download** when done
-
-Broadcasts auto-expire after 15 minutes on the demo. Self-host for unlimited airtime.
+People talk to each other directly over WebRTC. The server introduces them, decides who may do what, and serves the audience. The design is written down in [docs/STUDIO-CONTRACT.md](docs/STUDIO-CONTRACT.md).
 
 ## Architecture
 
 For detailed architecture documentation, see [docs/ARCHITECTURE-IMPLEMENTATION.md](docs/ARCHITECTURE-IMPLEMENTATION.md).
 
-**Stack**: Node.js · WebSocket · WebRTC · Web Audio API · Icecast · coturn
+**Stack**: Node.js · WebSocket · WebRTC · Web Audio · ffmpeg and whisper.cpp when present
 
 ## Roadmap
 
@@ -218,8 +124,8 @@ For detailed architecture documentation, see [docs/ARCHITECTURE-IMPLEMENTATION.m
 - [x] **0.2.1** — Security hardening: JWT room tokens, rate limiting, CORS, RBAC
 - [x] **0.3** — Power Move: Whisper.cpp transcription, audio cleaning pipeline, Clean/Raw export, self-hosted fonts
 - [x] **0.3.1** — MP3 export fix, single-zip bundle download, configurable LLM endpoint
-- [ ] **0.4** — Invite-link UI, DHT station discovery, Nostr NIP-53 integration, Ed25519 station identities
-- [ ] **0.5** — SFU for larger rooms (25+ participants), soundboard, text chat
+- [ ] **Next** — one-click live, green room, local recordings, text-based editing, podcast feed, permanent station address, AI crew, live captions, station identities (Ed25519) and friends
+- [ ] **Later** — finding stations beyond your friends, an SFU for rooms of 25+
 
 ## Development
 
@@ -227,12 +133,13 @@ For detailed architecture documentation, see [docs/ARCHITECTURE-IMPLEMENTATION.m
 # Development mode with hot reload
 npm run dev
 
-# Run tests
-npm test
+# Tests
+npm run test:unit       # server, protocol, recordings, episodes
+npm run test:studio     # a whole show with five people in real browsers
+npm test                # protocol tests against a running server
 
-# With Docker services (Icecast + coturn)
-docker compose up -d
-npm start
+# Hear what the tests hear: every tab speaks in its own tone
+npm run lab             # then open http://localhost:6797/?tone=440
 ```
 
 See [docs/vision.md](docs/vision.md) for the full project vision and philosophy.
@@ -241,8 +148,7 @@ See [docs/vision.md](docs/vision.md) for the full project vision and philosophy.
 
 Honest about what's there and what isn't:
 
-- **Invite-link UI** — the server can mint scoped invite tokens (host / ops / guest, 4 h TTL), but the host UI doesn't expose a button yet. For now, hosts share the room URL manually. Coming in 0.4.
-- **Mesh scale ceiling** — WebRTC mesh tops out around 15 participants. Larger rooms need an SFU (planned for 0.5).
+- **Mesh scale ceiling** — WebRTC mesh tops out around 15 participants. Larger rooms need an SFU.
 
 ## Contributing
 

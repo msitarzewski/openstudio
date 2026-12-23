@@ -109,12 +109,9 @@ Switch interactively: `./dev-switch.sh`
 ./run-pre-validation.sh
 
 # Tests:
-# - WebRTC connections (2-peer)
-# - Audio graph routing
-# - Gain controls
-# - Program bus mixing
-# - Mix-minus calculation
-# - Return feed routing (bidirectional)
+# - Signaling, rooms, crew, recordings, episodes, station
+# - Five real browser tabs: everyone hears everybody but themselves
+# - AI bootstrap script
 ```
 
 ## Key URLs
