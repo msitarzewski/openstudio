@@ -8,7 +8,7 @@
 
 > Your voice. Your frequency. No permission required.
 
-**[Sit at the table](https://msitarzewski.github.io/openstudio/)** and hear a real show, from any chair · [Report Bug](https://github.com/msitarzewski/openstudio/issues) · [Sponsor](https://github.com/sponsors/msitarzewski)
+**[Sit at the table](https://msitarzewski.github.io/openstudio/)** and hear a real show, from any chair · **[Try the live studio](https://openstudio.zerologic.com)** · [Report Bug](https://github.com/msitarzewski/openstudio/issues) · [Sponsor](https://github.com/sponsors/msitarzewski)
 
 ---
 
