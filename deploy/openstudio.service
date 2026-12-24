@@ -11,6 +11,8 @@ Restart=always
 RestartSec=5
 Environment=NODE_ENV=production
 Environment=PORT=6736
+# Caddy tells us each visitor's address. Without this all of them count as one.
+Environment=TRUST_PROXY=1
 Environment=ICECAST_HOST=127.0.0.1
 # ICECAST_PORT must match where Icecast actually listens:
 #   - 6737 when using deploy/docker-compose.prod.yml (containerized Icecast)

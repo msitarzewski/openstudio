@@ -11,6 +11,9 @@ export class RoomManager {
     // Map of roomId -> Room instance
     this.rooms = new Map();
 
+    // Called with a roomId whenever a room ceases to exist, for whatever reason
+    this.onRoomClosed = () => {};
+
     // Map of peerId -> roomId (for fast lookup)
     this.peerToRoom = new Map();
 
@@ -24,46 +27,6 @@ export class RoomManager {
     }
 
     logger.info('RoomManager initialized');
-  }
-
-  /**
-   * Create a new room
-   * @param {string} hostId - Peer ID of the host
-   * @param {import('ws').WebSocket} hostConnection - Host's WebSocket connection
-   * @returns {{success: boolean, roomId?: string, room?: Room, error?: string}}
-   */
-  createRoom(hostId, hostConnection) {
-    // Check if peer is already in a room
-    if (this.peerToRoom.has(hostId)) {
-      const existingRoomId = this.peerToRoom.get(hostId);
-      logger.warn(`Peer ${hostId} already in room ${existingRoomId}`);
-      return {
-        success: false,
-        error: `Peer is already in room "${existingRoomId}"`
-      };
-    }
-
-    // Generate unique room ID
-    const roomId = randomUUID();
-
-    // Create room with host
-    const room = new Room(roomId, hostId, hostConnection);
-
-    // Store room and mapping
-    this.rooms.set(roomId, room);
-    this.peerToRoom.set(hostId, roomId);
-
-    if (this.roomTTL > 0) {
-      this.roomCreationTimes.set(roomId, Date.now());
-    }
-
-    logger.info(`Room created: ${roomId} by host ${hostId} (total rooms: ${this.rooms.size})`);
-
-    return {
-      success: true,
-      roomId,
-      room
-    };
   }
 
   /**
@@ -82,9 +45,10 @@ export class RoomManager {
    * @param {string} peerId - Peer ID
    * @param {import('ws').WebSocket} connection - WebSocket connection
    * @param {string} role - Participant role: 'host', 'ops', or 'guest' (default: 'guest')
+   * @param {{ name?: string, greenRoom?: boolean }} [options] - greenRoom applies on creation
    * @returns {{success: boolean, roomId?: string, room?: Room, created?: boolean, error?: string}}
    */
-  createOrJoinRoom(roomId, peerId, connection, role = 'guest') {
+  createOrJoinRoom(roomId, peerId, connection, role = 'guest', options = {}) {
     // Check if peer is already in a room
     if (this.peerToRoom.has(peerId)) {
       const existingRoomId = this.peerToRoom.get(peerId);
@@ -106,7 +70,7 @@ export class RoomManager {
       // Room exists - join it
       logger.info(`Peer ${peerId} joining existing room ${finalRoomId} as ${role}`);
 
-      const result = room.addParticipant(peerId, connection, role);
+      const result = room.addParticipant(peerId, connection, role, options.name);
       if (!result.success) {
         return result;
       }
@@ -125,7 +89,7 @@ export class RoomManager {
       logger.info(`Creating new room ${finalRoomId} for peer ${peerId} as ${role}`);
 
       // Create room with first participant
-      room = new Room(finalRoomId, peerId, connection, role);
+      room = new Room(finalRoomId, peerId, connection, role, options);
 
       // Store room and mapping
       this.rooms.set(finalRoomId, room);
@@ -144,51 +108,6 @@ export class RoomManager {
         created: true
       };
     }
-  }
-
-  /**
-   * Join an existing room
-   * @param {string} roomId - Room ID to join
-   * @param {string} peerId - Peer ID
-   * @param {import('ws').WebSocket} connection - WebSocket connection
-   * @returns {{success: boolean, room?: Room, error?: string}}
-   */
-  joinRoom(roomId, peerId, connection) {
-    // Check if room exists
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      logger.warn(`Room not found: ${roomId}`);
-      return {
-        success: false,
-        error: `Room "${roomId}" does not exist`
-      };
-    }
-
-    // Check if peer is already in a room
-    if (this.peerToRoom.has(peerId)) {
-      const existingRoomId = this.peerToRoom.get(peerId);
-      logger.warn(`Peer ${peerId} already in room ${existingRoomId}`);
-      return {
-        success: false,
-        error: `Peer is already in room "${existingRoomId}"`
-      };
-    }
-
-    // Add peer to room
-    const result = room.addParticipant(peerId, connection, 'caller');
-    if (!result.success) {
-      return result;
-    }
-
-    // Store mapping
-    this.peerToRoom.set(peerId, roomId);
-
-    logger.info(`Peer ${peerId} joined room ${roomId}`);
-
-    return {
-      success: true,
-      room
-    };
   }
 
   /**
@@ -216,6 +135,8 @@ export class RoomManager {
     // Check if room is now empty
     if (room.isEmpty()) {
       this.rooms.delete(roomId);
+      this.roomCreationTimes?.delete(roomId);
+      this.onRoomClosed(roomId);
       logger.info(`Room ${roomId} deleted (empty room, total rooms: ${this.rooms.size})`);
       return {
         success: true,
@@ -276,6 +197,7 @@ export class RoomManager {
 
     // Delete room
     this.rooms.delete(roomId);
+    this.onRoomClosed(roomId);
     logger.info(`Room ${roomId} deleted (total rooms: ${this.rooms.size})`);
 
     return true;
@@ -300,6 +222,7 @@ export class RoomManager {
             this.peerToRoom.delete(participant.peerId);
           }
           this.rooms.delete(roomId);
+          this.onRoomClosed(roomId);
         }
         this.roomCreationTimes.delete(roomId);
       }

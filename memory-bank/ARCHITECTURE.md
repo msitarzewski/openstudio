@@ -42,7 +42,7 @@ flowchart LR
 
 ### Notes
 - **Media** flows peer‑to‑peer where possible; TURN relays only when necessary.
-- **Mix‑Minus** is computed in the host’s Web Audio graph and sent via individualized
-  return feeds for callers.
-- **Program Output** is a unicast WebRTC → local capture → encoder → Icecast mountpoint.
+- **Mix‑Minus** is computed by every browser for its own user. There are no return feeds.
+- **Program Output** goes from the host’s browser to the station, which relays it to
+  listeners. Icecast is optional.
 - **Directory** provides discovery only; stations self‑host their ws/signal endpoints.

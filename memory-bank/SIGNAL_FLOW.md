@@ -13,22 +13,18 @@
   - `DynamicsCompressorNode` (light leveling)
   - `ChannelMerger` for stereo program if desired.
 
-### Program Bus
-All participants feed a `Program` bus. The Program bus is captured for:
-- Live monitor to hosts
-- Icecast encoder pipeline (via `MediaRecorder` → OGG/Opus)
+### Program
+Everybody, including me. It goes on air and is recorded.
 
-### Mix‑Minus Bus per Caller
-For caller *i*, we build: `MixMinus_i = Program - i`
-- Implemented by summing all sources **except i** into a `MixMinus_i` bus.
-- Route `MixMinus_i` back to caller *i* via a dedicated WebRTC `RTCRtpSender` track.
-
-This avoids self‑echo while preserving everything else (hosts, music, other callers).
+### Monitor (mix-minus)
+Everybody except me. Every browser builds its own from the microphones it
+receives. My voice is never sent back to me.
 
 ## 3) Mute semantics
-- **Hard Mute (producer):** sets caller gain to 0 and stops uplink track via `sender.replaceTrack(null)` (optional hard cut).
-- **Soft Mute (self):** local mic gain = 0; UI reflects state.
-- UI keeps producer state authoritative; conflicts resolved by producer last‑write‑wins.
+- A mute closes the gate before anything leaves the browser.
+- **By the host**: only the host or a co-host can undo it.
+- **By yourself**: only you can undo it. It also holds when you mute in the green
+  room, or when the station restarts.
 
 ## 4) Failure modes
 - Peer drops: WS detects `peer_disconnected` → remove nodes; if host drops, elect a new producer if configured.

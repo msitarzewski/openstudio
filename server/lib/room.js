@@ -3,6 +3,16 @@
  */
 
 import * as logger from './logger.js';
+import { deliver } from './signaling-protocol.js';
+
+function newParticipant(role, connection, name = '') {
+  return { role, connection, name, mutedBySelf: false, mutedByHost: false, gain: 100 };
+}
+
+/** Two switches: the host's and your own. Sound needs both to be on. */
+export function muteState({ mutedBySelf, mutedByHost }) {
+  return { muted: mutedBySelf || mutedByHost, mutedBy: mutedByHost ? 'producer' : mutedBySelf ? 'self' : null };
+}
 
 export class Room {
   /**
@@ -11,19 +21,25 @@ export class Room {
    * @param {string} creatorId - Peer ID of the room creator
    * @param {import('ws').WebSocket} creatorConnection - Creator's WebSocket connection
    * @param {string} creatorRole - Creator's role: 'host', 'ops', or 'guest' (default: 'host')
+   * @param {{ name?: string, greenRoom?: boolean }} [options]
    */
-  constructor(roomId, creatorId, creatorConnection, creatorRole = 'host') {
+  constructor(roomId, creatorId, creatorConnection, creatorRole = 'host', options = {}) {
     this.roomId = roomId;
     this.hostId = creatorId; // Keep for backward compatibility (first creator is considered "host")
 
-    // Map of peerId -> { role: 'host'|'ops'|'guest', connection: WebSocket }
-    this.participants = new Map();
+    // Guests wait to be let in when this is on
+    this.greenRoom = options.greenRoom === true;
+    this.waiting = new Map(); // peerId -> { name, connection, since }
+    this.removed = new Set(); // peerIds the host has removed; they cannot rejoin
+    this.broadcaster = null; // peerId sending the on-air mix
+    this.wasLive = false;
+    this.recording = null; // { by: peerId, since } while the show is being recorded
 
-    // Add creator as first participant
-    this.participants.set(creatorId, {
-      role: creatorRole,
-      connection: creatorConnection
-    });
+    // peerId -> { role, connection, name, mutedBySelf, mutedByHost, gain }
+    // The server holds the mix, so everyone (and anyone who arrives late)
+    // works from the same faders and mutes.
+    this.participants = new Map();
+    this.participants.set(creatorId, newParticipant(creatorRole, creatorConnection, options.name));
 
     logger.info(`Room created: ${roomId} with creator: ${creatorId} (${creatorRole})`);
   }
@@ -35,7 +51,7 @@ export class Room {
    * @param {string} role - Participant role: 'host', 'ops', or 'guest' (default: 'guest')
    * @returns {{success: boolean, error?: string}}
    */
-  addParticipant(peerId, connection, role = 'guest') {
+  addParticipant(peerId, connection, role = 'guest', name = '') {
     if (this.participants.has(peerId)) {
       logger.warn(`Peer ${peerId} already in room ${this.roomId}`);
       return {
@@ -44,7 +60,7 @@ export class Room {
       };
     }
 
-    this.participants.set(peerId, { role, connection });
+    this.participants.set(peerId, newParticipant(role, connection, name));
     logger.info(`Peer ${peerId} joined room ${this.roomId} as ${role} (total: ${this.participants.size})`);
 
     return { success: true };
@@ -65,13 +81,33 @@ export class Room {
 
   /**
    * Get all participants in the room
-   * @returns {Array<{peerId: string, role: string}>}
+   * @returns {Array<{peerId: string, role: string, name: string, muted: boolean, mutedBy: string|null, gain: number}>}
    */
   getParticipants() {
     return Array.from(this.participants.entries()).map(([peerId, data]) => ({
       peerId,
-      role: data.role
+      role: data.role,
+      name: data.name,
+      ...muteState(data),
+      gain: data.gain
     }));
+  }
+
+  /** People who run the show. */
+  getProducers() {
+    return [...this.participants.values()].filter(p => p.role === 'host' || p.role === 'ops');
+  }
+
+  getWaiting() {
+    return [...this.waiting].map(([peerId, { name, since }]) => ({ peerId, name, since }));
+  }
+
+  /** Send a message to the host and co-hosts only. */
+  sendToProducers(message) {
+    const text = JSON.stringify(message);
+    for (const { connection } of this.getProducers()) {
+      if (connection.readyState === 1) deliver(connection, text);
+    }
   }
 
   /**
@@ -133,8 +169,7 @@ export class Room {
       }
 
       try {
-        data.connection.send(messageStr);
-        sentCount++;
+        if (deliver(data.connection, messageStr)) sentCount++;
       } catch (error) {
         logger.error(`Failed to broadcast to ${peerId}:`, error.message);
       }

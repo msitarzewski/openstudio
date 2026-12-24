@@ -4,11 +4,16 @@
 
 import { WebSocketServer } from 'ws';
 import * as logger from './logger.js';
-import { PeerRegistry, relayMessage, broadcastToRoom } from './signaling-protocol.js';
+import { PeerRegistry, relayMessage } from './signaling-protocol.js';
 import { validateSignalingMessage } from './message-validator.js';
 import { RoomManager } from './room-manager.js';
+import { muteState } from './room.js';
 import { IcecastProxy } from './icecast-proxy.js';
 import { generateRoomToken, generateInviteToken, verifyToken } from './auth.js';
+import { LiveRelay } from './live-relay.js';
+import { LiveCaptions } from './live-captions.js';
+import { createStudioApi, visitor } from './studio-api.js';
+import { cleanName, createShow } from './show.js';
 
 // Global peer registry
 const peerRegistry = new PeerRegistry();
@@ -16,21 +21,71 @@ const peerRegistry = new PeerRegistry();
 // Global room manager
 const roomManager = new RoomManager();
 
-// Global Icecast proxy
-const icecastProxy = new IcecastProxy({
+// Listeners are served straight from this process. Icecast is an optional
+// second output, for stations that already run one.
+export const relay = new LiveRelay();
+const icecast = process.env.ICECAST_ENABLED === '1' ? new IcecastProxy({
   host: process.env.ICECAST_HOST || 'localhost',
   port: parseInt(process.env.ICECAST_PORT || '6737'),
   mountPoint: process.env.ICECAST_MOUNT || '/live.opus',
   username: process.env.ICECAST_USER || 'source',
   password: process.env.ICECAST_PASS || ''
+}) : null;
+
+export const captions = new LiveCaptions({
+  relay,
+  clientIp: getClientIp,
+  isPriority: (roomId) => station?.isOnStation(roomId) ?? false
 });
+
+export const studioApi = createStudioApi({
+  captions,
+  clientIp: getClientIp,
+  getRoom: (roomId) => roomManager.getRoom(roomId),
+  verifyToken,
+  onCue: (roomId, cue) => roomManager.getRoom(roomId)?.sendToProducers({ type: 'crew-cue', cue })
+});
+
+let station = null;
+
+/** Called once from server.js: the station needs the relay above, and the show needs the station. */
+export function setStation(value) {
+  station = value;
+}
+
+const show = createShow({
+  roomManager,
+  relay,
+  icecast,
+  studioApi,
+  station: () => station,
+  admit: (room, peerId, ws, role, name) => enterRoom(ws, peerId, room.roomId, role, { name }),
+  dropPeer: (peerId) => leaveRoom(peerId)
+});
+roomManager.onRoomClosed = (roomId) => show.roomClosed(roomId);
 
 // Per-connection rate limiting
 const RATE_LIMIT_WINDOW_MS = 10000; // 10 seconds
-const RATE_LIMIT_MAX_SIGNALING = 100; // signaling messages per window
+// A 15-person room means 14 offers, 14 answers and a burst of ICE candidates
+// for each. Dropping one of those leaves two people unable to hear each other.
+const RATE_LIMIT_MAX_SIGNALING = 1000; // signaling messages per window
 const RATE_LIMIT_MAX_STREAM = 500; // stream-chunk messages per window
-const MAX_CONNECTIONS_PER_IP = 10;
+const MAX_CONNECTIONS_PER_IP = parseInt(process.env.MAX_CONNECTIONS_PER_IP || '40');
+const MAX_WAITING = 50;
+const MAX_SHOW_MS = 24 * 60 * 60 * 1000;
+const REJOIN_GRACE_MS = 12000; // how long a dropped connection keeps its place
 const connectionsByIp = new Map(); // ip -> count
+const HEARTBEAT_MS = 10000; // a frozen or unplugged browser is noticed within two of these
+const MAX_ROOMS_PER_HOUR = parseInt(process.env.MAX_SHOWS_PER_HOUR || '60'); // from one address
+const roomsByIp = new Map(); // ip -> { count, since }
+
+function mayStartRoom(ip) {
+  const now = Date.now();
+  for (const [key, { since }] of roomsByIp) if (now - since > 3600000) roomsByIp.delete(key);
+  const entry = roomsByIp.get(ip) || { count: 0, since: now };
+  roomsByIp.set(ip, entry);
+  return ++entry.count <= MAX_ROOMS_PER_HOUR;
+}
 
 // ICE config for room responses (set via setIceConfig from server.js)
 let iceConfig = null;
@@ -40,6 +95,20 @@ let iceConfig = null;
  */
 export function setIceConfig(ice) {
   iceConfig = ice;
+}
+
+/**
+ * The visitor's address, for limits: a whole /64 for IPv6. Behind a reverse proxy every socket comes from the
+ * proxy, so the whole audience would share one connection limit. TRUST_PROXY=1
+ * reads the address that the proxy adds instead: the last one, because visitors
+ * can send earlier ones themselves. TRUST_PROXY=cloudflare is for a server that
+ * can be reached only through Cloudflare. Leave it off without a proxy.
+ */
+export function getClientIp(request) {
+  const trust = process.env.TRUST_PROXY;
+  const reported = trust === 'cloudflare' ? request.headers['cf-connecting-ip']
+    : trust === '1' && request.headers['x-forwarded-for']?.split(',').pop().trim();
+  return visitor(reported || request.socket.remoteAddress || '');
 }
 
 /**
@@ -78,7 +147,13 @@ export function createWebSocketServer(httpServer) {
   const wss = new WebSocketServer({ server: httpServer, maxPayload: 256 * 1024 }); // 256KB max message
 
   wss.on('connection', (ws, request) => {
-    const clientIp = request.socket.remoteAddress;
+    const clientIp = getClientIp(request);
+    ws._ip = clientIp;
+
+    // First of all: an error that nobody listens for ends the whole process
+    ws.on('error', (error) => {
+      logger.error('WebSocket error:', error.message);
+    });
 
     // Per-IP connection limiting
     const currentCount = connectionsByIp.get(clientIp) || 0;
@@ -123,31 +198,26 @@ export function createWebSocketServer(httpServer) {
         connectionsByIp.set(clientIp, count - 1);
       }
 
-      const peerId = peerRegistry.getPeerId(ws);
-
-      if (peerId) {
-        // Remove peer from room and notify others
-        const result = roomManager.removePeerFromRoom(peerId);
-        if (result.success && result.room && !result.wasLastParticipant) {
-          // Broadcast peer-left to remaining participants
-          result.room.broadcast({
-            type: 'peer-left',
-            peerId: peerId
-          });
-        }
-
-        // Unregister peer
-        peerRegistry.unregisterByConnection(ws);
-      }
+      handleDisconnect(ws);
 
       logger.info('WebSocket client disconnected:', clientIp);
     });
 
-    // Handle errors
-    ws.on('error', (error) => {
-      logger.error('WebSocket error:', error.message);
-    });
+    ws._alive = true;
+    ws.on('pong', () => { ws._alive = true; });
   });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!ws._alive) {
+        ws.terminate();
+        continue;
+      }
+      ws._alive = false;
+      ws.ping();
+    }
+  }, HEARTBEAT_MS);
+  wss.on('close', () => clearInterval(heartbeat));
 
   wss.on('error', (error) => {
     logger.error('WebSocket server error:', error.message);
@@ -165,7 +235,9 @@ function handleMessage(ws, message) {
   // Get peer ID if registered
   const peerId = peerRegistry.getPeerId(ws);
 
-  logger.info('Received message:', message.type, peerId ? `from ${peerId}` : '(unregistered)');
+  if (message.type !== 'stream-chunk' && message.type !== 'crew-snapshot') {
+    logger.info('Received message:', message.type, peerId ? `from ${peerId}` : '(unregistered)');
+  }
 
   // Validate message
   const validation = validateSignalingMessage(message, peerId);
@@ -193,14 +265,6 @@ function handleMessage(ws, message) {
       }));
       break;
 
-    case 'create-room':
-      handleCreateRoom(ws, message, peerId);
-      break;
-
-    case 'join-room':
-      handleJoinRoom(ws, message, peerId);
-      break;
-
     case 'create-or-join-room':
       handleCreateOrJoinRoom(ws, message, peerId);
       break;
@@ -219,23 +283,25 @@ function handleMessage(ws, message) {
       handleRequestInvite(ws, message, peerId);
       break;
 
-    case 'start-stream':
-      handleStartStream(ws, message, peerId);
-      break;
-
-    case 'stream-chunk':
-      handleStreamChunk(ws, message, peerId);
-      break;
-
-    case 'stop-stream':
-      handleStopStream(ws, message, peerId);
-      break;
-
     case 'recording-state':
       handleRecordingState(ws, message, peerId);
       break;
 
+    case 'leave':
+      ws._leaving = true;
+      if (peerId) {
+        leaveGreenRoom(ws, peerId);
+        leaveRoom(peerId);
+      }
+      break;
+
     default:
+      if (Object.hasOwn(show.handlers, message.type)) {
+        Promise.resolve(show.handlers[message.type](ws, message, peerId)).catch((error) => {
+          logger.error(`Failed to handle ${message.type}:`, error.message);
+        });
+        break;
+      }
       logger.warn('Unknown message type:', message.type);
       ws.send(JSON.stringify({
         type: 'error',
@@ -250,6 +316,29 @@ function handleMessage(ws, message) {
  * @param {object} message - Register message
  */
 function handleRegister(ws, message) {
+  // One identity per connection, or the others would stay behind when it closes
+  const current = peerRegistry.getPeerId(ws);
+  if (current && current !== message.peerId) {
+    ws.send(JSON.stringify({ type: 'error', message: 'This connection is already registered as someone else.' }));
+    return;
+  }
+
+  // While someone is away for a moment, their place in the show is theirs alone
+  const room = roomManager.getRoomForPeer(message.peerId);
+  if (room && !ownsPeerId(message.roomToken, message.peerId, room.roomId)) {
+    ws.send(JSON.stringify({ type: 'error', message: `Peer ID "${message.peerId}" is already registered` }));
+    return;
+  }
+
+  // Someone reconnecting may arrive before their old, dead socket is noticed.
+  // Their room token proves the identity is theirs, so the new socket wins.
+  const previous = peerRegistry.getPeer(message.peerId);
+  if (previous && previous !== ws && ownsPeerId(message.roomToken, message.peerId)) {
+    peerRegistry.unregisterPeer(message.peerId);
+    previous.close(4001, 'Replaced by a newer connection');
+    setTimeout(() => previous.terminate(), 1000).unref();
+  }
+
   const result = peerRegistry.registerPeer(message.peerId, ws);
 
   if (result.success) {
@@ -285,87 +374,6 @@ function handleSignalingMessage(ws, message, peerId) {
 }
 
 /**
- * Handle create-room message
- * @param {import('ws').WebSocket} ws - WebSocket connection
- * @param {object} message - Create room message
- * @param {string} peerId - Peer ID
- */
-function handleCreateRoom(ws, message, peerId) {
-  if (!peerId) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Must register before creating a room'
-    }));
-    return;
-  }
-
-  const result = roomManager.createRoom(peerId, ws);
-
-  if (result.success) {
-    ws.send(JSON.stringify({
-      type: 'room-created',
-      roomId: result.roomId,
-      hostId: peerId
-    }));
-  } else {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: result.error
-    }));
-  }
-}
-
-/**
- * Handle join-room message
- * @param {import('ws').WebSocket} ws - WebSocket connection
- * @param {object} message - Join room message
- * @param {string} peerId - Peer ID
- */
-function handleJoinRoom(ws, message, peerId) {
-  if (!peerId) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Must register before joining a room'
-    }));
-    return;
-  }
-
-  if (!message.roomId) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Missing roomId field'
-    }));
-    return;
-  }
-
-  const result = roomManager.joinRoom(message.roomId, peerId, ws);
-
-  if (result.success) {
-    // Get participant list
-    const participants = result.room.getParticipants();
-
-    // Send room-joined confirmation to joiner
-    ws.send(JSON.stringify({
-      type: 'room-joined',
-      roomId: message.roomId,
-      participants: participants
-    }));
-
-    // Broadcast peer-joined to all existing participants (except the joiner)
-    result.room.broadcast({
-      type: 'peer-joined',
-      peerId: peerId,
-      role: 'caller'
-    }, peerId);
-  } else {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: result.error
-    }));
-  }
-}
-
-/**
  * Handle create-or-join-room message (idempotent room access)
  * @param {import('ws').WebSocket} ws - WebSocket connection
  * @param {object} message - Create or join room message
@@ -380,42 +388,64 @@ function handleCreateOrJoinRoom(ws, message, peerId) {
     return;
   }
 
-  // Extract roomId from message
   const roomId = message.roomId || null; // null = generate new UUID
-  let role = message.role || 'guest'; // Default to guest
+  const name = cleanName(message.name);
+  const existingRoom = roomId ? roomManager.getRoom(roomId) : undefined;
+  const options = { name, greenRoom: message.greenRoom === true };
+  // Browsers that know how to come back get to keep their place for a while
+  ws._resumable = message.resumable === true;
+  ws._leaving = false;
+  leaveGreenRoom(ws, peerId); // nobody waits at two doors
 
-  // If an invite token is provided, verify it and use its role
-  if (message.inviteToken) {
-    const tokenResult = verifyToken(message.inviteToken);
-    if (!tokenResult.valid) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        message: `Invalid invite token: ${tokenResult.error}`
-      }));
-      return;
-    }
-    if (tokenResult.payload.type !== 'invite') {
-      ws.send(JSON.stringify({
-        type: 'error',
-        message: 'Expected an invite token'
-      }));
-      return;
-    }
-    // Use the role from the signed token, not the client claim
-    role = tokenResult.payload.role;
-    logger.info(`Invite token verified for room ${tokenResult.payload.roomId}, role: ${role}`);
-  } else if (roomId) {
-    // Room exists but no invite token — force guest role
-    const existingRoom = roomManager.getRoom(roomId);
-    if (existingRoom) {
-      role = 'guest';
-    }
-    // If room doesn't exist, the creator gets whatever role they claim (first joiner = creator)
+  if (existingRoom?.removed.has(peerId)) {
+    ws.send(JSON.stringify({ type: 'error', code: 'removed', message: 'The host has removed you from this show.' }));
+    return;
   }
 
-  // Validate role
-  const validRoles = ['host', 'ops', 'guest'];
-  if (!validRoles.includes(role)) {
+  // Coming back after a dropped connection or a page reload
+  if (roomId && ownsPeerId(message.roomToken, peerId, roomId)) {
+    const { role } = verifyToken(message.roomToken).payload;
+    const place = existingRoom?.getParticipant(peerId);
+    if (place) {
+      clearTimeout(place.awayTimer);
+      place.awayTimer = null;
+      place.connection = ws;
+      sendRoomState(ws, existingRoom, peerId, role, 'room-joined', { resumed: true });
+      return;
+    }
+    // The station restarted, or everyone was away for too long: open the room
+    // again, with its door as closed as it was.
+    enterRoom(ws, peerId, roomId, role, { ...options, greenRoom: true });
+    return;
+  }
+
+  // Everyone who listens knows the room's ID. If naming a room that is over could
+  // open it again, a stranger would become its host and get its recordings.
+  if (roomId && !existingRoom) {
+    ws.send(JSON.stringify({ type: 'error', code: 'no-room', message: 'This show has not started yet.' }));
+    return;
+  }
+
+  let role = message.role || 'guest';
+  if (message.inviteToken) {
+    const { valid, payload } = verifyToken(message.inviteToken);
+    // An invite is only good for the room it was made in. Without this check a
+    // co-host invite from any room would open every room.
+    if (!valid || payload.type !== 'invite' || payload.roomId !== roomId) {
+      ws.send(JSON.stringify({
+        type: 'error',
+        code: 'bad-invite',
+        message: 'Invalid invite token: this invite link has expired or belongs to another show.'
+      }));
+      return;
+    }
+    role = payload.role; // from the signed token, never from the client
+  } else if (existingRoom) {
+    role = 'guest';
+  }
+  // Otherwise the room is new, and whoever creates it takes the role they ask for.
+
+  if (!['host', 'ops', 'guest'].includes(role)) {
     ws.send(JSON.stringify({
       type: 'error',
       message: `Invalid role "${role}". Must be one of: host, ops, guest`
@@ -423,48 +453,116 @@ function handleCreateOrJoinRoom(ws, message, peerId) {
     return;
   }
 
-  const result = roomManager.createOrJoinRoom(roomId, peerId, ws, role);
-
-  if (result.success) {
-    // Generate a room token for this peer
-    const token = generateRoomToken(peerId, result.roomId, role);
-
-    // Get participant list
-    const participants = result.room.getParticipants();
-
-    if (result.created) {
-      // Send room-created confirmation to creator
-      ws.send(JSON.stringify({
-        type: 'room-created',
-        roomId: result.roomId,
-        hostId: peerId,
-        role: role,
-        token,
-        ice: iceConfig
-      }));
-    } else {
-      // Send room-joined confirmation to joiner
-      ws.send(JSON.stringify({
-        type: 'room-joined',
-        roomId: result.roomId,
-        participants: participants,
-        role: role,
-        token,
-        ice: iceConfig
-      }));
-
-      // Broadcast peer-joined to all existing participants (except the joiner)
-      result.room.broadcast({
-        type: 'peer-joined',
-        peerId: peerId,
-        role: role
-      }, peerId);
+  if (existingRoom?.greenRoom && role === 'guest') {
+    if (existingRoom.waiting.size >= MAX_WAITING) {
+      ws.send(JSON.stringify({ type: 'error', code: 'full', message: 'The green room is full. Try again in a minute.' }));
+      return;
     }
+    const since = Date.now();
+    existingRoom.waiting.set(peerId, { name, connection: ws, since });
+    ws._waitingIn = roomId;
+    ws.send(JSON.stringify({ type: 'waiting', roomId }));
+    existingRoom.sendToProducers({ type: 'guest-waiting', peerId, name, since });
+    return;
+  }
+
+  if (!existingRoom && !mayStartRoom(ws._ip)) {
+    ws.send(JSON.stringify({ type: 'error', code: 'full', message: 'Too many shows were started from your network. Try again in an hour.' }));
+    return;
+  }
+  enterRoom(ws, peerId, roomId, role, options);
+}
+
+/** True when a room token belongs to this peer (and, if given, this room). */
+function ownsPeerId(token, peerId, roomId = null) {
+  if (typeof token !== 'string') return false;
+  const { valid, payload } = verifyToken(token);
+  return valid && payload.type === 'room' && payload.peerId === peerId &&
+    (roomId === null || payload.roomId === roomId);
+}
+
+/** Put someone in a room and tell everyone already there. */
+function enterRoom(ws, peerId, roomId, role, options) {
+  const result = roomManager.createOrJoinRoom(roomId, peerId, ws, role, options);
+  if (!result.success) {
+    ws.send(JSON.stringify({ type: 'error', message: result.error }));
+    return;
+  }
+  ws._waitingIn = null;
+  sendRoomState(ws, result.room, peerId, role, result.created ? 'room-created' : 'room-joined');
+  if (!result.created) {
+    result.room.broadcast({ type: 'peer-joined', peerId, role, name: options.name || '' }, peerId);
+  }
+}
+
+/** Everything a browser needs on entering, or coming back to, a room. */
+function sendRoomState(ws, room, peerId, role, type, extra = {}) {
+  const isProducer = role === 'host' || role === 'ops';
+  ws.send(JSON.stringify({
+    type,
+    roomId: room.roomId,
+    hostId: room.hostId,
+    participants: room.getParticipants(),
+    waiting: isProducer ? room.getWaiting() : [],
+    onAir: show.onAirMessage(room.roomId),
+    recordingSince: room.recording?.since ?? null,
+    onStation: station?.isOnStation(room.roomId) ?? false,
+    role,
+    token: generateRoomToken(peerId, room.roomId, role),
+    ice: iceConfig,
+    ...extra
+  }));
+}
+
+/**
+ * Take someone out of their room and tell everyone else.
+ * @param {boolean} [dropped] - their connection was lost. Everyone else keeps
+ *   recording then, so nothing is missing when they find their way back.
+ */
+function leaveRoom(peerId, dropped = false) {
+  const room = roomManager.getRoomForPeer(peerId);
+  if (room) {
+    clearTimeout(room.getParticipant(peerId)?.awayTimer);
+    show.broadcasterLeft(room, peerId);
+    if (room.recording?.by === peerId && !dropped) setRecording(room, null);
+  }
+  const result = roomManager.removePeerFromRoom(peerId);
+  if (result.success && result.room && !result.wasLastParticipant) {
+    result.room.broadcast({ type: 'peer-left', peerId });
+  }
+}
+
+/** Someone who waited to be let in no longer does. */
+function leaveGreenRoom(ws, peerId) {
+  const room = ws._waitingIn && roomManager.getRoom(ws._waitingIn);
+  ws._waitingIn = null;
+  if (room && room.waiting.get(peerId)?.connection === ws) {
+    room.waiting.delete(peerId);
+    room.sendToProducers({ type: 'guest-gone', peerId });
+  }
+}
+
+/**
+ * A socket closed. Browsers that can rejoin keep their place for a few seconds,
+ * because audio between people carries on without the server.
+ */
+function handleDisconnect(ws) {
+  const peerId = peerRegistry.getPeerId(ws);
+  if (!peerId) return;
+
+  leaveGreenRoom(ws, peerId);
+
+  // A newer socket may already have taken over this identity
+  if (peerRegistry.getPeer(peerId) === ws) peerRegistry.unregisterPeer(peerId);
+
+  const place = roomManager.getRoomForPeer(peerId)?.getParticipant(peerId);
+  if (!place || place.connection !== ws) return;
+  if (ws._resumable && !ws._leaving) {
+    place.awayTimer = setTimeout(() => {
+      if (place.connection === ws) leaveRoom(peerId, true);
+    }, REJOIN_GRACE_MS);
   } else {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: result.error
-    }));
+    leaveRoom(peerId);
   }
 }
 
@@ -517,106 +615,42 @@ function handleRequestInvite(ws, message, peerId) {
  * @param {string} peerId - Sender's peer ID
  */
 function handleMuteMessage(ws, message, peerId) {
-  if (!peerId) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Must register before sending mute messages'
-    }));
-    return;
-  }
-
-  // Get room for this peer
-  const room = roomManager.getRoomForPeer(peerId);
+  const room = peerId && roomManager.getRoomForPeer(peerId);
   if (!room) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Not in a room'
-    }));
+    ws.send(JSON.stringify({ type: 'error', message: 'Not in a room' }));
     return;
   }
+  const target = room.getParticipant(message.peerId);
+  if (!target) return;
+  const muted = message.muted === true;
 
-  // Validate permissions based on role and authority
-  const senderRole = room.getRole(peerId);
-  const targetPeerId = message.peerId;
-  const authority = message.authority;
-  const isSelf = targetPeerId === peerId;
-
-  // Check permissions
-  if (authority === 'producer' && !isSelf) {
-    // Producer authority on others requires host or ops role
-    if (senderRole !== 'host' && senderRole !== 'ops') {
-      logger.warn(`Permission denied: ${peerId} (${senderRole}) attempted producer mute on ${targetPeerId}`);
-      ws.send(JSON.stringify({
-        type: 'error',
-        message: 'Only hosts and ops can mute other participants'
-      }));
+  // Who someone is decides what they may do, never what their message claims.
+  if (message.peerId === peerId) {
+    if (!muted && target.mutedByHost) {
+      ws.send(JSON.stringify({ type: 'error', code: 'muted-by-host', message: 'The host has muted you.' }));
       return;
     }
-  }
-
-  if (authority === 'self' && !isSelf) {
-    // Self authority must be on self
-    logger.warn(`Permission denied: ${peerId} attempted self-mute on ${targetPeerId} (not self)`);
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Self authority can only be used on yourself'
-    }));
-    return;
-  }
-
-  // Broadcast mute message to all participants in room (including sender for state sync)
-  const count = broadcastToRoom(room, message, null);
-  logger.info(`Broadcasted mute message from ${peerId} (${senderRole}) to ${count} participants (peerId: ${targetPeerId}, muted: ${message.muted}, authority: ${authority})`);
-}
-
-/**
- * Handle start-stream message
- * @param {import('ws').WebSocket} ws - WebSocket connection
- * @param {object} message - Start stream message
- * @param {string} peerId - Peer ID
- */
-async function handleStartStream(ws, message, peerId) {
-  if (!peerId) {
-    ws.send(JSON.stringify({
-      type: 'error',
-      message: 'Must register before starting stream'
-    }));
-    return;
-  }
-
-  // Only host/ops can start streaming
-  const room = roomManager.getRoomForPeer(peerId);
-  if (room) {
+    target.mutedBySelf = muted;
+  } else {
     const role = room.getRole(peerId);
     if (role !== 'host' && role !== 'ops') {
-      ws.send(JSON.stringify({ type: 'error', message: 'Only hosts and ops can start streaming' }));
+      logger.warn(`Permission denied: ${peerId} (${role}) attempted to mute ${message.peerId}`);
+      ws.send(JSON.stringify({ type: 'error', code: 'not-allowed', message: 'Only hosts and ops can mute other participants' }));
       return;
     }
+    target.mutedByHost = muted;
   }
 
-  logger.info(`Starting Icecast stream for peer ${peerId}`);
-  await icecastProxy.startStream(peerId, ws);
-}
-
-/**
- * Handle stream-chunk message
- * @param {import('ws').WebSocket} ws - WebSocket connection
- * @param {object} message - Stream chunk message
- * @param {string} peerId - Peer ID
- */
-async function handleStreamChunk(ws, message, peerId) {
-  if (!peerId) {
-    return;
-  }
-
-  if (!message.chunk) {
-    logger.warn(`No chunk data in stream-chunk from ${peerId}`);
-    return;
-  }
-
-  // Convert base64 chunk to Buffer
-  const chunk = Buffer.from(message.chunk, 'base64');
-  await icecastProxy.handleChunk(peerId, chunk);
+  // Someone who muted themselves stays muted when the host lets them speak, and
+  // then the sender needs to hear about it too.
+  const result = muteState(target);
+  room.broadcast({
+    type: 'mute',
+    from: result.muted === muted ? peerId : null,
+    peerId: message.peerId,
+    muted: result.muted,
+    authority: result.mutedBy || (message.peerId === peerId ? 'self' : 'producer')
+  });
 }
 
 /**
@@ -634,34 +668,24 @@ function handleRecordingState(ws, message, peerId) {
     return;
   }
 
-  // Broadcast to all participants in room
-  broadcastToRoom(room, {
-    type: 'recording-state',
-    recording: message.recording,
-    from: peerId
-  }, null);
+  const role = room.getRole(peerId);
+  if (role !== 'host' && role !== 'ops') {
+    ws.send(JSON.stringify({ type: 'error', code: 'not-allowed', message: 'Only the host can record.' }));
+    return;
+  }
+
+  // Everyone is told, both because it is only fair to know you are being
+  // recorded and because each browser records its own microphone.
+  const now = Date.now();
+  const resumed = Number.isFinite(message.since) && message.since <= now && now - message.since < MAX_SHOW_MS;
+  setRecording(room, message.recording === true ? { by: peerId, since: resumed ? message.since : now } : null);
 
   logger.info(`Recording state from ${peerId}: ${message.recording ? 'started' : 'stopped'}`);
 }
 
-/**
- * Handle stop-stream message
- * @param {import('ws').WebSocket} ws - WebSocket connection
- * @param {object} message - Stop stream message
- * @param {string} peerId - Peer ID
- */
-function handleStopStream(ws, message, peerId) {
-  if (!peerId) {
-    return;
-  }
-
-  logger.info(`Stopping Icecast stream for peer ${peerId}`);
-  icecastProxy.stopStream(peerId);
-
-  ws.send(JSON.stringify({
-    type: 'stream-stopped',
-    message: 'Stream stopped successfully'
-  }));
+function setRecording(room, recording) {
+  room.recording = recording;
+  room.broadcast({ type: 'recording-state', recording: recording !== null, since: recording?.since ?? null });
 }
 
 export default { createWebSocketServer };

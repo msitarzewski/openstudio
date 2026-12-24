@@ -10,6 +10,8 @@
 6. **progress.md** - What's working and what's next (updated v0.3.2 — capability gating shipped, AI features now self-document)
 7. **projectRules.md** - Project-specific patterns and preferences (updated v0.3.2 — capability detection over feature flags, information-rich disabled state, OpenAI-compatible HTTP contract as integration boundary)
 
+8. **decisions.md** - Why things are the way they are (new, December 2026)
+
 ## Reference Documentation
 
 - **ARCHITECTURE.md** - System architecture and data flow diagrams
@@ -17,6 +19,7 @@
 
 ## External Documentation (in docs/)
 
+- **docs/STUDIO-CONTRACT.md** - The API between the interface, the studio, the server and agents
 - **docs/vision.md** - Full project vision and philosophy (original README)
 - **docs/ARCHITECTURE-IMPLEMENTATION.md** - Implementation architecture details
 - **docs/TROUBLESHOOTING.md** - Troubleshooting guide
@@ -40,6 +43,8 @@
 - **tasks/2026-03/** — Signal UX redesign
 - **tasks/2026-05/** — Power Move, v0.3.0 release cut, v0.3.1 fixes
 - **tasks/2026-09/** — setup-ai contribution + hardening, production deploy, repo hygiene, CI flakiness
+
+- **tasks/2026-12/** — The whole vision: one-click broadcast to episodes and friends
 
 ## Quick References
 

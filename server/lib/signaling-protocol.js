@@ -6,6 +6,22 @@
 
 import * as logger from './logger.js';
 
+const MAX_BACKLOG_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Send, unless the other side has stopped reading. A backlog that keeps growing
+ * would use up the station's memory, so such a connection is cut; a browser that
+ * is still alive simply reconnects.
+ */
+export function deliver(ws, text) {
+  if (ws.bufferedAmount > MAX_BACKLOG_BYTES) {
+    ws.terminate();
+    return false;
+  }
+  ws.send(text);
+  return true;
+}
+
 /**
  * Peer registry - Manages peerId to WebSocket connection mappings
  */
@@ -117,10 +133,10 @@ export class PeerRegistry {
  * @param {PeerRegistry} registry - Peer registry instance
  * @param {object} message - Message to relay (must have 'to' field)
  * @param {string} fromPeerId - Sender's peer ID
- * @param {import('./room-manager.js').RoomManager} roomManager - Optional room manager for room validation
+ * @param {import('./room-manager.js').RoomManager} roomManager - only people in the same room can reach each other
  * @returns {{success: boolean, error?: string}}
  */
-export function relayMessage(registry, message, fromPeerId, roomManager = null) {
+export function relayMessage(registry, message, fromPeerId, roomManager) {
   const targetPeerId = message.to;
 
   // Check if target peer exists
@@ -133,18 +149,13 @@ export function relayMessage(registry, message, fromPeerId, roomManager = null) 
     };
   }
 
-  // If room manager provided, verify peers are in the same room
-  if (roomManager) {
-    const senderRoom = roomManager.getRoomForPeer(fromPeerId);
-    const targetRoom = roomManager.getRoomForPeer(targetPeerId);
-
-    if (senderRoom && targetRoom && senderRoom.roomId !== targetRoom.roomId) {
-      logger.warn(`Cannot relay message: peers in different rooms (${senderRoom.roomId} vs ${targetRoom.roomId})`);
-      return {
-        success: false,
-        error: `Target peer is in a different room`
-      };
-    }
+  const senderRoom = roomManager.getRoomForPeer(fromPeerId);
+  if (!senderRoom || senderRoom !== roomManager.getRoomForPeer(targetPeerId)) {
+    logger.warn(`Cannot relay message: ${fromPeerId} and ${targetPeerId} are not in the same room`);
+    return {
+      success: false,
+      error: 'You are not in a room with that person'
+    };
   }
 
   // Check if target connection is still open
@@ -158,7 +169,7 @@ export function relayMessage(registry, message, fromPeerId, roomManager = null) 
 
   // Relay the message
   try {
-    targetWs.send(JSON.stringify(message));
+    deliver(targetWs, JSON.stringify(message));
     logger.info(`Relayed ${message.type} from ${fromPeerId} to ${targetPeerId}`);
     return { success: true };
   } catch (error) {

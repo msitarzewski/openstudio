@@ -26,28 +26,24 @@
 - Real-time parameter adjustment
 - Complex routing (mix-minus) possible
 
-**Structure**:
+**Structure** (since December 2026, `web/js/audio-graph.js:5`):
 ```
-[source1] → gain1 → compressor1 ──┐
-[source2] → gain2 → compressor2 ──┼→ programBus → destination
-[source3] → gain3 → compressor3 ──┘
-                                    ↑
-                              mixMinusCalculator
+other person -> gate -> fader -> compressor -+-> PROGRAM (air, recording)
+                                             '-> MONITOR (my headphones)
+my mic -> gate -+-> SEND (what other people receive)
+                '-> fader -> compressor -------> PROGRAM
 ```
 
-### 3. Mix-Minus per Caller
+### 3. Mix-Minus per Person
 
-**Pattern**: Each caller receives a version of the program bus that excludes their own audio
+**Pattern**: Each browser makes its own mix of everybody but its owner
 
 **Rationale**:
-- Prevents echo (hearing yourself) which is critical for call-in shows
-- Maintains natural conversation flow
-- Standard radio broadcast practice
+- Prevents hearing yourself, which is critical for call-in shows
+- Nothing is sent back, so there is no second track to lose
 
-**Implementation**:
-- `AudioGraph` tracks all active sources
-- For each caller, creates a custom bus excluding their input source
-- Calculated at connection time and maintained dynamically
+**Implementation**: my microphone is never connected to MONITOR. See
+`decisions.md`, "Each listener builds their own mix-minus".
 
 ### 4. Producer-Authoritative Control
 

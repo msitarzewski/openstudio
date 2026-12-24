@@ -40,9 +40,7 @@ const source = audioContext.createMediaStreamSource(stream);
 const analyser = audioContext.createAnalyser();
 ```
 
-**Implementation in OpenStudio**:
-- `web/js/main.js:175` (room-created event)
-- `web/js/main.js:215` (room-joined event)
+**Implementation in OpenStudio**: `web/js/studio.js`, where the microphone is opened
 
 ---
 
@@ -65,8 +63,7 @@ gain.gain.value = 0.001;  // NOT 0.0
 
 This is quiet enough to be inaudible but signals to Safari that audio is "active."
 
-**Implementation in OpenStudio**:
-- `web/js/main.js:1082-1083` (local participant meter)
+**In OpenStudio**: not needed any more. Meters read from nodes that are already part of the mix (`web/js/audio-graph.js`).
 
 ---
 
@@ -91,8 +88,7 @@ analyser.connect(ultraLowGain);
 ultraLowGain.connect(audioContext.destination);
 ```
 
-**Implementation in OpenStudio**:
-- `web/js/main.js:1087-1089` (local meter routing)
+**In OpenStudio**: every source is part of a mix that reaches the destination (`web/js/audio-graph.js`)
 
 ---
 

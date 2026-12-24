@@ -14,7 +14,7 @@
  * - Connection state tracking
  */
 
-const MAX_RETRY_ATTEMPTS = 3;
+const CONNECT_TIMEOUT_MS = 15000;
 const INITIAL_RETRY_DELAY_MS = 2000;
 const MAX_RETRY_DELAY_MS = 8000;
 
@@ -68,6 +68,14 @@ export class ConnectionManager extends EventTarget {
     const newState = { ...current, ...updates };
     this.connections.set(remotePeerId, newState);
 
+    // A connection can stall without the browser ever calling it failed
+    if (updates.status) {
+      clearTimeout(newState.watchdog);
+      newState.watchdog = updates.status !== 'connecting' ? null : setTimeout(() => {
+        this.handleConnectionFailure(remotePeerId);
+      }, CONNECT_TIMEOUT_MS);
+    }
+
     // Emit state change event
     this.dispatchEvent(new CustomEvent('connection-state-changed', {
       detail: { remotePeerId, state: newState }
@@ -113,15 +121,9 @@ export class ConnectionManager extends EventTarget {
       const { peerId: remotePeerId } = event.detail;
       console.log(`[ConnectionManager] Peer joined:`, remotePeerId);
 
-      // Only impolite peer initiates (prevents both peers from initiating)
-      if (!this.isPolite(remotePeerId)) {
-        console.log(`[ConnectionManager] We are impolite, initiating connection to ${remotePeerId}`);
-        this.initiateConnection(remotePeerId);
-      } else {
-        console.log(`[ConnectionManager] We are polite, waiting for ${remotePeerId} to initiate`);
-        // Just track the peer, wait for their offer
-        this.setConnectionState(remotePeerId, { status: 'waiting' });
-      }
+      // Whoever arrives calls everyone already here, so the two sides never
+      // call each other at once. We only wait for their offer.
+      this.setConnectionState(remotePeerId, { status: 'waiting' });
     });
 
     // When a peer leaves the room
@@ -131,21 +133,28 @@ export class ConnectionManager extends EventTarget {
       this.closeConnection(remotePeerId);
     });
 
+    // Everyone here was announced by the station first. An offer from anyone else
+    // is a stranger trying to get in, and answering it would let them hear us.
+    const isHere = (remotePeerId) => this.connections.has(remotePeerId);
+
     // Handle incoming offers
     this.signalingClient.addEventListener('offer', async (event) => {
       const { from: remotePeerId, sdp } = event.detail;
+      if (!isHere(remotePeerId)) return;
       await this.handleOffer(remotePeerId, sdp);
     });
 
     // Handle incoming answers
     this.signalingClient.addEventListener('answer', async (event) => {
       const { from: remotePeerId, sdp } = event.detail;
+      if (!isHere(remotePeerId)) return;
       await this.handleAnswer(remotePeerId, sdp);
     });
 
     // Handle incoming ICE candidates
     this.signalingClient.addEventListener('ice-candidate', async (event) => {
       const { from: remotePeerId, candidate } = event.detail;
+      if (!isHere(remotePeerId)) return;
       await this.rtcManager.handleIceCandidate(remotePeerId, candidate);
     });
   }
@@ -290,7 +299,10 @@ export class ConnectionManager extends EventTarget {
 
     try {
       // Perfect Negotiation: Detect glare collision
-      const offerCollision = state.makingOffer || this.rtcManager.peerConnections.get(remotePeerId)?.signalingState !== 'stable';
+      // (No connection yet is not a collision: it is simply the first offer.)
+      // (Nor is an offer from a fresh connection, after a reload or a retry.)
+      const existing = this.rtcManager.peerConnections.get(remotePeerId);
+      const offerCollision = state.makingOffer || (existing && existing.signalingState !== 'stable');
 
       if (offerCollision) {
         console.log(`[ConnectionManager] Offer collision detected with ${remotePeerId}`);
@@ -302,7 +314,8 @@ export class ConnectionManager extends EventTarget {
           return;
         } else {
           // Polite peer rolls back and accepts incoming offer
-          console.log(`[ConnectionManager] We are polite, rolling back our offer`);
+          // setRemoteDescription() performs the rollback implicitly.
+          console.log(`[ConnectionManager] We are polite, accepting theirs`);
         }
       }
 
@@ -362,67 +375,20 @@ export class ConnectionManager extends EventTarget {
   }
 
   /**
-   * Schedule connection retry with exponential backoff
+   * Try again, less and less often, for as long as the other person is here.
+   * Only the impolite side calls; the polite side waits for that call.
    */
   scheduleRetry(remotePeerId) {
     const state = this.getConnectionState(remotePeerId);
+    clearTimeout(state.retryTimeout);
+    if (state.isPolite) return;
 
-    if (state.retryCount >= MAX_RETRY_ATTEMPTS) {
-      console.error(`[ConnectionManager] Max retry attempts reached for ${remotePeerId}, giving up`);
-      this.setConnectionState(remotePeerId, { status: 'failed-permanent' });
-
-      this.dispatchEvent(new CustomEvent('connection-failed', {
-        detail: { remotePeerId, reason: 'Max retries exceeded' }
-      }));
-      return;
-    }
-
-    // Calculate retry delay with exponential backoff
-    const delay = Math.min(
-      INITIAL_RETRY_DELAY_MS * Math.pow(2, state.retryCount),
-      MAX_RETRY_DELAY_MS
-    );
-
-    console.log(`[ConnectionManager] Scheduling retry for ${remotePeerId} in ${delay}ms (attempt ${state.retryCount + 1}/${MAX_RETRY_ATTEMPTS})`);
-
-    // Clear existing retry timeout
-    if (state.retryTimeout) {
-      clearTimeout(state.retryTimeout);
-    }
-
-    // Schedule retry
+    const delay = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** state.retryCount, MAX_RETRY_DELAY_MS);
     const retryTimeout = setTimeout(() => {
-      console.log(`[ConnectionManager] Retrying connection to ${remotePeerId}`);
-
-      // Close existing failed connection
       this.rtcManager.closePeerConnection(remotePeerId);
-
-      // Retry connection
       this.initiateConnection(remotePeerId);
     }, delay);
-
     this.setConnectionState(remotePeerId, { retryTimeout });
-  }
-
-  /**
-   * Add return feed track to peer connection (renegotiation)
-   * This sends the mix-minus audio back to the remote peer
-   *
-   * @param {string} remotePeerId - Remote peer identifier
-   * @param {MediaStream} mixMinusStream - Mix-minus stream (all participants except remotePeerId)
-   */
-  addReturnFeedTrack(remotePeerId, mixMinusStream) {
-    console.log(`[ConnectionManager] Adding return feed track to ${remotePeerId}`);
-
-    try {
-      // Add return feed track
-      // Perfect Negotiation: We can add tracks anytime, negotiationneeded event handles timing
-      // The event only fires when signalingState is stable, preventing race conditions
-      this.rtcManager.addReturnFeedTrack(remotePeerId, mixMinusStream);
-      console.log(`[ConnectionManager] Return feed track added for ${remotePeerId} (renegotiation will happen automatically)`);
-    } catch (error) {
-      console.error(`[ConnectionManager] Failed to add return feed for ${remotePeerId}:`, error);
-    }
   }
 
   /**
@@ -434,10 +400,8 @@ export class ConnectionManager extends EventTarget {
   closeConnection(remotePeerId) {
     const state = this.getConnectionState(remotePeerId);
 
-    // Clear retry timeout
-    if (state.retryTimeout) {
-      clearTimeout(state.retryTimeout);
-    }
+    clearTimeout(state.retryTimeout);
+    clearTimeout(state.watchdog);
 
     // Close RTC connection
     this.rtcManager.closePeerConnection(remotePeerId);
@@ -455,10 +419,9 @@ export class ConnectionManager extends EventTarget {
     console.log('[ConnectionManager] Closing all connections');
 
     // Clear all retry timeouts
-    for (const [remotePeerId, state] of this.connections) {
-      if (state.retryTimeout) {
-        clearTimeout(state.retryTimeout);
-      }
+    for (const state of this.connections.values()) {
+      clearTimeout(state.retryTimeout);
+      clearTimeout(state.watchdog);
     }
 
     // Clear state

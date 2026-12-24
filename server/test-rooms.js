@@ -163,7 +163,7 @@ async function testCreateRoom() {
 
   // Create room
   const response = await sendAndWaitFor(ws, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'room-created');
 
   if (!response.roomId) {
@@ -197,7 +197,7 @@ async function testJoinRoom() {
 
   // Host creates room
   const createResponse = await sendAndWaitFor(host, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'room-created');
 
   const roomId = createResponse.roomId;
@@ -207,7 +207,7 @@ async function testJoinRoom() {
 
   // Caller joins room
   const joinResponse = await sendAndWaitFor(caller, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: roomId
   }, 'room-joined');
 
@@ -230,7 +230,7 @@ async function testJoinRoom() {
     throw new Error('Peer joined event has wrong peerId');
   }
 
-  if (peerJoined.role !== 'caller') {
+  if (peerJoined.role !== 'guest') {
     throw new Error('Peer joined event has wrong role');
   }
 
@@ -254,7 +254,7 @@ async function testMultipleParticipants() {
 
   // Host creates room
   const createResponse = await sendAndWaitFor(host, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'room-created');
 
   const roomId = createResponse.roomId;
@@ -262,7 +262,7 @@ async function testMultipleParticipants() {
   // First caller joins
   const peerJoined1Promise = waitForMessage(host, 'peer-joined');
   await sendAndWaitFor(caller1, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: roomId
   }, 'room-joined');
   await peerJoined1Promise;
@@ -272,7 +272,7 @@ async function testMultipleParticipants() {
     waitForMessage(host, 'peer-joined'),
     waitForMessage(caller1, 'peer-joined'),
     sendAndWaitFor(caller2, {
-      type: 'join-room',
+      type: 'create-or-join-room',
       roomId: roomId
     }, 'room-joined')
   ]);
@@ -304,7 +304,7 @@ async function testParticipantDisconnect() {
 
   // Create and join room
   const createResponse = await sendAndWaitFor(host, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'room-created');
 
   // Arm the host's listener BEFORE the caller joins. The server sends
@@ -313,7 +313,7 @@ async function testParticipantDisconnect() {
   const peerJoinedPromise = waitForMessage(host, 'peer-joined');
 
   await sendAndWaitFor(caller, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: createResponse.roomId
   }, 'room-joined');
 
@@ -341,7 +341,7 @@ async function testLastParticipantLeaves() {
 
   // Create room
   const createResponse = await sendAndWaitFor(ws, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'room-created');
 
   const roomId = createResponse.roomId;
@@ -357,11 +357,11 @@ async function testLastParticipantLeaves() {
   await registerPeer(newWs, '30000005-0005-4005-8005-000000000005');
 
   const errorResponse = await sendAndWaitFor(newWs, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: roomId
   }, 'error');
 
-  if (!errorResponse.message.includes('does not exist')) {
+  if (errorResponse.code !== 'no-room') {
     throw new Error('Expected error about room not existing');
   }
 
@@ -374,11 +374,11 @@ async function testJoinNonExistentRoom() {
   await registerPeer(ws, '20000006-0006-4006-8006-000000000006');
 
   const errorResponse = await sendAndWaitFor(ws, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: 'fake-room-id-12345'
   }, 'error');
 
-  if (!errorResponse.message.includes('does not exist')) {
+  if (errorResponse.code !== 'no-room') {
     throw new Error('Expected error about room not existing');
   }
 
@@ -398,8 +398,8 @@ async function testUniqueRoomIds() {
   ]);
 
   const [response1, response2] = await Promise.all([
-    sendAndWaitFor(host1, { type: 'create-room' }, 'room-created'),
-    sendAndWaitFor(host2, { type: 'create-room' }, 'room-created')
+    sendAndWaitFor(host1, { type: 'create-or-join-room', roomId: null, role: 'host' }, 'room-created'),
+    sendAndWaitFor(host2, { type: 'create-or-join-room', roomId: null, role: 'host' }, 'room-created')
   ]);
 
   if (response1.roomId === response2.roomId) {
@@ -426,8 +426,8 @@ async function testCannotJoinMultipleRooms() {
 
   // Create two rooms
   const [room1, room2] = await Promise.all([
-    sendAndWaitFor(host1, { type: 'create-room' }, 'room-created'),
-    sendAndWaitFor(host2, { type: 'create-room' }, 'room-created')
+    sendAndWaitFor(host1, { type: 'create-or-join-room', roomId: null, role: 'host' }, 'room-created'),
+    sendAndWaitFor(host2, { type: 'create-or-join-room', roomId: null, role: 'host' }, 'room-created')
   ]);
 
   // Arm before joining -- peer-joined races room-joined (see above).
@@ -435,7 +435,7 @@ async function testCannotJoinMultipleRooms() {
 
   // Caller joins room 1
   await sendAndWaitFor(caller, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: room1.roomId
   }, 'room-joined');
 
@@ -443,7 +443,7 @@ async function testCannotJoinMultipleRooms() {
 
   // Try to join room 2 (should fail)
   const errorResponse = await sendAndWaitFor(caller, {
-    type: 'join-room',
+    type: 'create-or-join-room',
     roomId: room2.roomId
   }, 'error');
 
@@ -462,7 +462,7 @@ async function testMustRegisterFirst() {
 
   // Try to create room without registering
   const createError = await sendAndWaitFor(ws, {
-    type: 'create-room'
+    type: 'create-or-join-room', roomId: null, role: 'host'
   }, 'error');
 
   if (!createError.message.includes('Must register')) {

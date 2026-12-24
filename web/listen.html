@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Tune in live on OpenStudio">
+  <title>Listen Live — OpenStudio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0a0f'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23d4a053'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/reset.css">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/listen.css">
+  <script type="module" src="js/ui/listen.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to player</a>
+  <main class="listen-shell" id="main-content">
+    <section class="listen-card" aria-label="Radio player">
+      <div class="listen-station">
+        <div class="brand">
+          <span class="brand-wordmark">OPEN<span class="brand-accent">STUDIO</span></span>
+          <span class="brand-tagline">talk hard.</span>
+        </div>
+        <h1 class="listen-station-name" id="station-name">OpenStudio</h1>
+        <p class="listen-station-desc" id="station-desc" hidden></p>
+      </div>
+
+      <div class="listen-status" id="live-status">
+        <span class="listen-status-dot" aria-hidden="true"></span>
+        <span id="live-status-text">Checking broadcast…</span>
+      </div>
+
+      <div class="listen-now-playing" id="now-playing" hidden>
+        <h2 class="listen-show-title" id="show-title"></h2>
+        <p class="listen-show-author" id="show-author" hidden></p>
+        <p class="listen-carried-credit" id="carried-credit" hidden></p>
+      </div>
+
+      <div class="listen-meta" id="live-meta" hidden>
+        <span id="live-elapsed">00:00</span>
+        <span id="live-listeners"></span>
+      </div>
+
+      <button
+        type="button"
+        class="listen-play-btn"
+        id="play-btn"
+        aria-pressed="false"
+        aria-label="Play radio stream"
+      >
+        <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
+        <svg id="pause-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+          <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+          <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+        </svg>
+        <span id="play-label">Listen</span>
+      </button>
+
+      <p class="listen-state-note" id="player-note"></p>
+
+      <div class="listen-controls-row" id="cc-row">
+        <button
+          type="button"
+          class="btn btn-sm listen-cc-btn"
+          id="cc-btn"
+          aria-pressed="false"
+          aria-label="Turn on live captions"
+        >CC</button>
+      </div>
+
+      <section
+        class="listen-captions"
+        id="captions-box"
+        aria-label="Live captions"
+        aria-live="polite"
+        aria-atomic="false"
+        hidden
+      >
+        <p class="listen-captions-status" id="captions-status" hidden></p>
+        <div class="listen-captions-lines" id="captions-lines"></div>
+      </section>
+
+      <div class="listen-volume">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+        </svg>
+        <label class="sr-only" for="volume-slider">Volume</label>
+        <input
+          id="volume-slider"
+          type="range"
+          class="fader"
+          min="0"
+          max="100"
+          value="90"
+          aria-label="Volume"
+        >
+        <span class="listen-volume-pct" id="volume-pct">90%</span>
+      </div>
+
+      <section class="listen-schedule" id="upcoming-section" aria-label="Upcoming shows" hidden>
+        <div class="listen-schedule-head">
+          <h2 class="listen-schedule-heading">Coming up</h2>
+          <span class="listen-tz-note" id="tz-note"></span>
+        </div>
+        <ul class="listen-upcoming-list" id="upcoming-list"></ul>
+      </section>
+
+      <section class="listen-friends" id="friends-section" aria-label="Stations we like" hidden>
+        <h2 class="listen-schedule-heading">Stations we like</h2>
+        <ul class="listen-friends-list" id="friends-list"></ul>
+      </section>
+
+      <nav class="listen-station-links" id="station-links" aria-label="Station links" hidden>
+        <a class="btn btn-sm btn-ghost" href="/station.ics">Add to your calendar</a>
+        <a class="btn btn-sm btn-ghost" href="/podcast.xml">Podcast feed</a>
+      </nav>
+    </section>
+
+    <audio id="stream-audio" preload="none" playsinline></audio>
+    <div id="listen-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  </main>
+</body>
+</html>

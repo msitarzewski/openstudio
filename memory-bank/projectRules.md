@@ -405,6 +405,26 @@ async bundleAndDownload(recordings, peerNames) {
 
 **Instead**: Use async/await consistently
 
+## Patterns from December 2026
+
+### Test with ears, not with state
+**Context**: State said "muted" while the microphone was open.
+**Pattern**: Check what reaches a person's speakers. Each person gets their own tone
+or voice, and the test asks who hears what.
+**Example**: `tests/test-studio.mjs:116`, `tests/lab/tone-mic.js`
+
+### The studio works without its interface
+**Pattern**: `web/js/studio.js` holds state and actions. The interface only draws the
+state and calls the actions. Tests use the same object.
+
+### Nothing in the studio may depend on a visible tab
+**Pattern**: Hosts look at other tabs during a show. Do not use
+`requestAnimationFrame` for anything but drawing.
+**Example**: `web/js/studio.js:978`
+
+### Keep real data out of tests
+**Pattern**: Start a second server with its own `PORT` and `DATA_DIR` (`server/lib/auth.js:16`).
+
 ## Onboarding Checklist
 
 New contributors (including future sessions with Claude) should:

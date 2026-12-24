@@ -59,6 +59,7 @@ services:
       # Production deploys use the prod compose file which does not mount source.
       - ./server:/app
       - ./web:/web
+      - studio-data:/data
       - ./station-manifest.json:/station-manifest.json:ro
       # Keep node_modules inside the container so host arch mismatches (macOS host,
       # Linux container) don't cross-contaminate native modules.
@@ -75,3 +76,6 @@ services:
 networks:
   openstudio-network:
     driver: bridge
+
+volumes:
+  studio-data:
