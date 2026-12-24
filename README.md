@@ -1,14 +1,14 @@
 [![CI](https://github.com/msitarzewski/openstudio/actions/workflows/ci.yml/badge.svg)](https://github.com/msitarzewski/openstudio/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Node 18+](https://img.shields.io/badge/node-18%2B-brightgreen) [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/msitarzewski/openstudio/pulls) [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-pink?logo=github)](https://github.com/sponsors/msitarzewski)
 
 <div align="center">
-<img src="docs/screenshots/studio.png" alt="OpenStudio broadcast interface" width="720">
+<a href="https://msitarzewski.github.io/openstudio/"><img src="docs/screenshots/studio.webp" alt="A show in OpenStudio: Micah, Russell and Juno, an AI voice drawn as a blue ring, around a table seen from the host's chair. A caption shows what Juno says, and a panel shows the producer's notes and a listener's question." width="820"></a>
 </div>
 
 # OpenStudio
 
 > Your voice. Your frequency. No permission required.
 
-[Try the Live Demo](https://openstudio.zerologic.com) · [Report Bug](https://github.com/msitarzewski/openstudio/issues) · [Sponsor](https://github.com/sponsors/msitarzewski)
+**[Sit at the table](https://msitarzewski.github.io/openstudio/)** and hear a real show, from any chair · [Report Bug](https://github.com/msitarzewski/openstudio/issues) · [Sponsor](https://github.com/sponsors/msitarzewski)
 
 ---
 
@@ -34,7 +34,24 @@ One command, one process, one port. No Docker, no Icecast, no account. One click
 
 Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker run -p 6736:6736 -v openstudio-data:/data openstudio`
 
-> Browsers only allow microphones on `localhost` or over **https**. To have guests from elsewhere, put the studio behind a proxy such as Caddy (see `deploy/`), and set `TRUST_PROXY=1`.
+> Browsers only allow microphones on `localhost` or over **https**. To have guests from elsewhere, put the studio behind a proxy such as Caddy (see `deploy/`), and set `TRUST_PROXY=1`. Behind Cloudflare use `TRUST_PROXY=cloudflare`.
+
+Upgrading from 0.3? Read the [upgrade notes](CHANGELOG.md#upgrading-from-032) first.
+
+## What it looks like
+
+| A guest at the door | After the show |
+|---|---|
+| <img src="docs/screenshots/greenroom.webp" alt="The studio with a notice: Russell is waiting in the green room, with the buttons Bring in and Not now." width="400"> | <img src="docs/screenshots/editor.webp" alt="The episode editor: the sound as a waveform with chapters, and the show as text by speaker." width="400"> |
+| Guests open a link and wait until you bring them in. | Delete a sentence and it's gone from the sound. |
+
+<img src="docs/screenshots/listener.webp" alt="The listener's page on a phone: Live now, a pause button, captions translated to Spanish, and a field to ask the hosts something." width="230" align="right">
+
+**What listeners get**: a plain player at an address that never changes, with captions, translation where their browser can do that, and a way to ask the hosts something.
+
+There is more on [the website](https://msitarzewski.github.io/openstudio/), including a clip with sound. The people in these pictures are synthetic voices reading a script; the AI guest's answers were made during the show.
+
+<br clear="right">
 
 ## What you get
 
@@ -150,6 +167,9 @@ npm test                # protocol tests against a running server
 
 # Hear what the tests hear: every tab speaks in its own tone
 npm run lab             # then open http://localhost:6797/?tone=440
+
+# The website (site/), with the studio's own table in it. Published from main by GitHub Actions
+bash site/build.sh && python3 -m http.server -d _site 8000
 ```
 
 See [docs/vision.md](docs/vision.md) for the full project vision and philosophy.
@@ -158,6 +178,7 @@ See [docs/vision.md](docs/vision.md) for the full project vision and philosophy.
 
 Honest about what's there and what isn't:
 
+- **Not yet proven with real people.** The new studio passes its tests in real browsers and has carried several shows with synthetic voices. It has not had a long show with real people and microphones, or a test in Safari or Firefox.
 - **AI voices speak English only** for now, and can still be wrong. Give them notes about what they should know.
 - **The signed record knows only the studio's own AI voices.** Somebody who sends a synthetic voice through their microphone is listed as a person.
 - **Video clips are made at playing speed**, with the page in view: a one-minute clip takes a minute.

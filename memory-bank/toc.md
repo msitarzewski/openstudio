@@ -44,7 +44,7 @@
 - **tasks/2026-05/** — Power Move, v0.3.0 release cut, v0.3.1 fixes
 - **tasks/2026-09/** — setup-ai contribution + hardening, production deploy, repo hygiene, CI flakiness
 
-- **tasks/2026-12/** — The whole vision: one-click broadcast to episodes and friends; the Table: the studio as a room, with an AI voice
+- **tasks/2026-12/** — The whole vision: one-click broadcast to episodes and friends; the Table: the studio as a room, with an AI voice; the website
 
 ## Quick References
 

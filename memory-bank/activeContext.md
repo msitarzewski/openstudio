@@ -4,11 +4,11 @@
 
 ## Current Phase
 
-**Release**: 0.3.2 shipped; `main` carries unreleased work (PRs #12–#15)
-**Branches**: `test/audio-lab` (PR #18, the whole vision), and on top of it
-`feat/studio-2027` (the Table). Both wait for review and merge, #18 first.
+**Release**: 0.3.2 shipped; `main` carries unreleased work, now including the whole
+vision (PR #18) and the Table (PR #19)
+**Website**: https://msitarzewski.github.io/openstudio/, from `site/`
 **Status**: Production still runs `main` at `f7f226b` and has none of this
-**Focus**: Merge, a real call with real people, then deploy. See
+**Focus**: A real call with real people, then deploy. See
 `tasks/2026-12/231226_the_table.md`.
 
 ## Before the next deploy
@@ -27,8 +27,8 @@
 
 ## Open Issues
 
-- **Issue #16 (return feed lost)** is obsolete on this branch: there are no
-  return feeds any more. See `decisions.md`.
+- The public studio at openstudio.zerologic.com runs the old version, so the README
+  does not link to it. Put the link back after the deploy.
 - The limits listed under "Known limits" in `tasks/2026-12/231226_whole_vision.md`
   and `tasks/2026-12/231226_the_table.md`.
 - CI runs only for pull requests into `main`, so a stacked one gets no checks.

@@ -30,6 +30,7 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 - **Questions from listeners**, and captions translated in the listener's browser.
 - **Tall video clips** from selected words.
 - **A signed record of the voices** with every published episode: which ones were the studio's AI.
+- **A website** with a demo you can sit in: https://msitarzewski.github.io/openstudio/
 - **A permanent station address** with a schedule, and friends that can carry each other's live shows.
 
 - **`setup-ai.sh`** one-shot bootstrap script for the AI pipeline. It clones and builds `whisper.cpp`, downloads the default Whisper model into `models/`, and prompts for LLM provider settings in `.env`. Thanks to @avezou (#12).
