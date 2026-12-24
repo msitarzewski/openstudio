@@ -5,16 +5,23 @@
 ## Current Phase
 
 **Release**: 0.3.2 shipped; `main` carries unreleased work (PRs #12–#15)
-**Branch**: `test/audio-lab`, with the whole vision, waiting for review and merge
-**Status**: Production still runs `main` and has none of this
-**Focus**: A real call with real people, then deploy. See
-`tasks/2026-12/231226_whole_vision.md`.
+**Branches**: `test/audio-lab` (PR #18, the whole vision), and on top of it
+`feat/studio-2027` (the Table). Both wait for review and merge, #18 first.
+**Status**: Production still runs `main` at `f7f226b` and has none of this
+**Focus**: Merge, a real call with real people, then deploy. See
+`tasks/2026-12/231226_the_table.md`.
 
 ## Before the next deploy
 
+- Production sits behind Cloudflare and two Caddys: set `TRUST_PROXY=cloudflare`.
+  With `1` the server sees only the nearest Caddy, so all visitors count as one.
+- Icecast is off unless `ICECAST_ENABLED=1`. People do stream there today.
+- Anyone can start a show, and shows are now kept on the server's disk: up to
+  70 GB with the default settings.
+- `deploy.sh` ends with a check of `/api/capabilities`, which is gone. Remove that
+  check, or the script reports a failure after a good deploy.
 - `JWT_SECRET`: the server now keeps a secret in `data/jwt-secret`, so tokens
   survive a restart as long as `data/` does.
-- Behind a proxy set `TRUST_PROXY=1`, or all visitors count as one.
 - `/api/export/*` and `/api/capabilities` are gone.
 - Recordings are deleted after 7 days and unpublished episodes after 90.
 
@@ -22,7 +29,9 @@
 
 - **Issue #16 (return feed lost)** is obsolete on this branch: there are no
   return feeds any more. See `decisions.md`.
-- The limits listed in `tasks/2026-12/231226_whole_vision.md#Known limits`.
+- The limits listed under "Known limits" in `tasks/2026-12/231226_whole_vision.md`
+  and `tasks/2026-12/231226_the_table.md`.
+- CI runs only for pull requests into `main`, so a stacked one gets no checks.
 
 > Everything below describes the studio before December 2026.
 

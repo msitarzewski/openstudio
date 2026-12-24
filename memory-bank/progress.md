@@ -1,6 +1,15 @@
 # OpenStudio — Progress Tracker
 
-**Updated**: 2026-12-23 (the whole vision, on `test/audio-lab`)
+**Updated**: 2026-12-23 (the Table, on `feat/studio-2027`)
+
+## The Table ✅ (2026-12-23, unreleased)
+- ✅ The studio is a room with seats, and voices come from where people sit
+- ✅ An AI voice at the table, always marked as one
+- ✅ A producer that listens and suggests; direction by voice for hosts
+- ✅ Listener questions, translated captions, tall video clips
+- ✅ A signed record of the studio's AI voices with each published episode
+- ⏳ A test with real people, Safari and Firefox
+- See `tasks/2026-12/231226_the_table.md`
 
 ## The whole vision ✅ (2026-12-23, unreleased)
 - ✅ One click: microphone, room, on air and recording
