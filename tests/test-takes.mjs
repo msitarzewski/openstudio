@@ -297,3 +297,76 @@ test('a cancelled download leaves nothing behind', { skip: !hasFfmpeg && 'ffmpeg
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+/** A station of its own, because the tests above have filled theirs. */
+async function emptyStation(changed = {}) {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'openstudio-takes-test-'));
+  const store = createTakes({ ...options, dir: folder, limits: { ...limits, takeBytes: 9e6, roomBytes: 9e6, pieceBytes: 9e6, totalBytes: 4e7, ...changed } });
+  const own = http.createServer((req, res) => store.handle(req, res));
+  await new Promise(resolve => own.listen(0, '127.0.0.1', resolve));
+  const at = `http://127.0.0.1:${own.address().port}/api/takes`;
+  return {
+    folder,
+    address: (roomId, takeId = randomUUID(), startedAt = now) => `${at}/${roomId}/${takeId}?${new URLSearchParams({ offset: 0, type: 'audio/webm', startedAt })}`,
+    zip: (roomId, { headers }) => fetch(`${at}/${roomId}/tracks.zip`, { headers }),
+    async close() {
+      await store.close();
+      own.closeAllConnections?.();
+      own.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  };
+}
+
+test('an upload that is really a list of other files is not followed', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const station = await emptyStation();
+  const roomId = randomUUID();
+  const host = person(roomId, 'host');
+  const tone = path.join(station.folder, 'tone.webm');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=1', '-c:a', 'libopus', tone]);
+  const real = randomUUID();
+  const put = (address, body) => fetch(address, { method: 'PUT', headers: host.headers, body });
+  assert.equal((await put(station.address(roomId, real), readFileSync(tone))).status, 200);
+  const list = `ffconcat version 1.0\n${`file ${real}.webm\n`.repeat(20)}`;
+  assert.equal((await put(station.address(roomId, randomUUID(), now + 1), list)).status, 200);
+  const zip = path.join(station.folder, 'list.zip');
+  writeFileSync(zip, Buffer.from(await (await station.zip(roomId, host)).arrayBuffer()));
+  const names = execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' }).trim().split('\n');
+  assert.equal(names.length, 2);
+  assert.equal(names.filter(name => name.startsWith('damaged/')).length, 1, 'the list is handed over as it came');
+  await station.close();
+});
+
+test('a small upload that unpacks to something enormous is stopped', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const station = await emptyStation({ zipBytes: 3e6, watchMs: 20 });
+  const roomId = randomUUID();
+  const host = person(roomId, 'host');
+  const noise = path.join(station.folder, 'noise.webm');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'anoisesrc=d=300:r=48000', '-c:a', 'libopus', '-b:a', '6k', noise]);
+  assert.equal((await fetch(station.address(roomId), { method: 'PUT', headers: host.headers, body: readFileSync(noise) })).status, 200);
+  assert.equal((await station.zip(roomId, host)).status, 507);
+  assert.deepEqual(readdirSync(path.join(station.folder, '.work')), []);
+  await station.close();
+});
+
+test('one address cannot fill the memory with uploads that never end', async () => {
+  const station = await emptyStation();
+  const roomId = randomUUID();
+  const nora = person(roomId, 'host');
+  const open = [];
+  const start = () => new Promise((resolve) => {
+    const req = http.request(station.address(roomId), { method: 'PUT', headers: { ...nora.headers, 'x-test-ip': 'greedy', 'Content-Length': 1000 } });
+    req.on('response', ({ statusCode }) => resolve(statusCode)).on('error', () => {});
+    req.write('abc');
+    open.push(req);
+    setTimeout(resolve, 300, 'waiting');
+  });
+  const answers = await Promise.all(Array.from({ length: 15 }, start));
+  assert.deepEqual([answers.filter(a => a === 'waiting').length, answers.filter(a => a === 503).length], [12, 3]);
+  assert.equal((await fetch(station.address(roomId), { method: 'PUT', headers: nora.headers, body: 'abc' })).status, 200, 'others can still send');
+  for (const req of open) req.destroy();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await start(), 'waiting', 'and the places are free again');
+  open.at(-1).destroy();
+  await station.close();
+});

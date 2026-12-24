@@ -14,7 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { LiveRelay } from '../server/lib/live-relay.js';
-import { LiveCaptions, SpeechCutter, loudestPerson, spokenText } from '../server/lib/live-captions.js';
+import { LiveCaptions, SpeechCutter, loudestPerson, onlyVoice, spokenText } from '../server/lib/live-captions.js';
 import * as whisper from '../server/lib/whisper-transcriber.js';
 
 const RATE = 16_000;
@@ -168,6 +168,12 @@ test('the speaker is the clearly loudest person, or unknown', () => {
   assert.equal(loudestPerson([at(1000, 0.1, 0), at(2000, 0, 0.1)], 900, 3000), null);
   assert.equal(loudestPerson([at(1000, 0.002, 0.001)], 900, 3000), null);
   assert.equal(loudestPerson([], 0, 1000), null);
+  // A guest who adds an order right after the host is not taken for the host
+  const hostThenGuest = [at(1000, 0.1, 0), at(2000, 0.1, 0), at(3000, 0.1, 0), at(4000, 0, 0.1)];
+  assert.equal(loudestPerson(hostThenGuest, 900, 4000).peerId, 's');
+  assert.equal(onlyVoice(hostThenGuest, 900, 4000, 's'), false);
+  assert.equal(onlyVoice(hostThenGuest, 900, 1500, 's'), true);
+  assert.equal(onlyVoice([], 0, 1000, 's'), false);
 });
 
 test('a broadcast becomes captions with a time and a speaker', needsFfmpeg, async (t) => {

@@ -14,7 +14,7 @@
 
 import WebSocket from 'ws';
 
-const SERVER_URL = 'ws://localhost:6736';
+const SERVER_URL = process.env.WS_URL || 'ws://localhost:6736';
 const TIMEOUT = 5000; // 5 second timeout per test
 
 // ws.close() only *starts* the closing handshake, so a test could finish while

@@ -16,11 +16,20 @@ import { createRequire } from 'node:module';
 process.env.JWT_SECRET = 'test-secret';
 process.env.MAX_CONNECTIONS_PER_IP = '1000';
 process.env.MAX_SHOWS_PER_HOUR = '1000';
+// Stands in for Icecast, or for whoever got hold of its port
+const icecast = http.createServer((req, res) => {
+  if (req.url === '/live.opus') return res.writeHead(200, { 'Content-Type': 'audio/webm' }).end('sound');
+  res.writeHead(200, { 'Content-Type': 'text/html' }).end('<script>alert(1)</script>');
+});
+await new Promise(resolve => icecast.listen(0, '127.0.0.1', resolve));
+process.env.ICECAST_HOST = '127.0.0.1';
+process.env.ICECAST_PORT = icecast.address().port;
 process.env.DATA_DIR = mkdtempSync(path.join(os.tmpdir(), 'openstudio-show-test-'));
 const { WebSocket } = createRequire(new URL('../server/package.json', import.meta.url))('ws');
 const { verifyToken } = await import('../server/lib/auth.js');
 const { createWebSocketServer, getClientIp, relay } = await import('../server/lib/websocket-server.js');
 const { cleanName } = await import('../server/lib/show.js');
+const { proxyIcecastListener } = await import('../server/lib/icecast-listener-proxy.js');
 
 let server;
 let wss;
@@ -37,6 +46,7 @@ before(async () => {
 after(() => {
   for (const ws of sockets) ws.terminate();
   server.close();
+  icecast.close();
   rmSync(process.env.DATA_DIR, { recursive: true, force: true });
   setTimeout(() => process.exit(process.exitCode ?? 0), 100).unref();
 });
@@ -421,4 +431,40 @@ test('a whole IPv6 network counts as one visitor', () => {
   assert.equal(from('2001:db8:1:2::1'), from('2001:db8:1:2:ffff::9'));
   assert.notEqual(from('2001:db8:1:2::1'), from('2001:db8:1:3::1'));
   assert.equal(from('::ffff:10.0.0.1'), '10.0.0.1');
+});
+
+test('only sound comes through from Icecast, never a page', async () => {
+  const front = http.createServer((req, res) => proxyIcecastListener(req, res) || res.writeHead(404).end());
+  await new Promise(resolve => front.listen(0, '127.0.0.1', resolve));
+  const get = (name) => fetch(`http://127.0.0.1:${front.address().port}/stream/${name}`);
+  const sound = await get('live.opus');
+  assert.deepEqual([sound.status, sound.headers.get('content-type'), await sound.text()], [200, 'audio/webm', 'sound']);
+  const page = await get('status.xsl');
+  assert.equal(page.status, 502);
+  assert.doesNotMatch(await page.text(), /script/);
+  front.close();
+});
+
+test('a made-up message type is neither repeated nor logged as it came', async () => {
+  const lines = [];
+  const { log, warn } = console;
+  console.log = console.warn = (...args) => lines.push(args.join(' '));
+  try {
+    const stranger = await connect();
+    const type = `x\n[2027-01-01] [INFO] Station key: made up ${'y'.repeat(5000)}`;
+    stranger.send({ type });
+    let answer;
+    do answer = await stranger.next('error'); while (!/Unknown message type/.test(answer.message));
+    assert.ok(answer.message.length < 100);
+  } finally {
+    Object.assign(console, { log, warn });
+  }
+  assert.ok(lines.every(line => !line.includes('made up')));
+});
+
+test('a connection that ignores the rate limit is cut', async () => {
+  const flood = await connect();
+  const closed = new Promise(resolve => flood.ws.once('close', resolve));
+  for (let i = 0; i < 2100; i++) flood.send({ type: 'ping' });
+  await closed;
 });

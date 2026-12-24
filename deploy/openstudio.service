@@ -11,6 +11,7 @@ Restart=always
 RestartSec=5
 Environment=NODE_ENV=production
 Environment=PORT=6736
+Environment=BIND_ADDRESS=127.0.0.1
 # Caddy tells us each visitor's address. Without this all of them count as one.
 Environment=TRUST_PROXY=1
 Environment=ICECAST_HOST=127.0.0.1

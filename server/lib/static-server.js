@@ -74,7 +74,7 @@ export function serveStatic(req, res) {
     if (req.method === 'HEAD') {
       res.end();
     } else {
-      fs.createReadStream(filePath).pipe(res);
+      fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res);
     }
     return true;
   } catch {

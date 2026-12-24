@@ -16,13 +16,16 @@ function getTimestamp() {
   return new Date().toISOString();
 }
 
+/** Visitors choose some of what is logged. It must not look like entries of its own, or fill the disk. */
+const clean = (value) => (typeof value === 'string' ? value.slice(0, 4000).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ') : value);
+
 /**
  * Log info message
  * @param {string} message - Log message
  * @param {...any} args - Additional arguments
  */
 export function info(message, ...args) {
-  console.log(`[${getTimestamp()}] [${LOG_LEVELS.INFO}]`, message, ...args);
+  console.log(`[${getTimestamp()}] [${LOG_LEVELS.INFO}]`, clean(message), ...args.map(clean));
 }
 
 /**
@@ -31,7 +34,7 @@ export function info(message, ...args) {
  * @param {...any} args - Additional arguments
  */
 export function warn(message, ...args) {
-  console.warn(`[${getTimestamp()}] [${LOG_LEVELS.WARN}]`, message, ...args);
+  console.warn(`[${getTimestamp()}] [${LOG_LEVELS.WARN}]`, clean(message), ...args.map(clean));
 }
 
 /**
@@ -40,7 +43,7 @@ export function warn(message, ...args) {
  * @param {...any} args - Additional arguments
  */
 export function error(message, ...args) {
-  console.error(`[${getTimestamp()}] [${LOG_LEVELS.ERROR}]`, message, ...args);
+  console.error(`[${getTimestamp()}] [${LOG_LEVELS.ERROR}]`, clean(message), ...args.map(clean));
 }
 
 export default { info, warn, error };

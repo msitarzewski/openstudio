@@ -4,7 +4,7 @@
 
 import { WebSocketServer } from 'ws';
 import * as logger from './logger.js';
-import { PeerRegistry, relayMessage } from './signaling-protocol.js';
+import { deliver, PeerRegistry, relayMessage } from './signaling-protocol.js';
 import { validateSignalingMessage } from './message-validator.js';
 import { RoomManager } from './room-manager.js';
 import { muteState } from './room.js';
@@ -104,7 +104,8 @@ function tellQuestions(roomId) {
 }
 
 // "Studio, bring Micah in": the browser of whoever said it does it, with the rights they have
-captions.on('caption', ({ roomId, caption }) => {
+captions.on('caption', ({ roomId, caption, alone }) => {
+  if (!alone) return; // a guest who speaks right after the host is not the host
   const room = roomManager.getRoom(roomId);
   const speaker = caption.speakerId && room?.getParticipant(caption.speakerId);
   if (!speaker?.connection || !['host', 'ops'].includes(speaker.role)) return;
@@ -245,20 +246,29 @@ export function createWebSocketServer(httpServer) {
 
     // Handle incoming messages
     ws.on('message', (data) => {
+      if (ws.readyState !== 1) return; // cut, with messages still in line
       try {
         const message = JSON.parse(data.toString());
 
         // Rate limit check
-        if (!checkRateLimit(ws, message.type)) {
-          logger.warn(`Rate limit exceeded for ${clientIp}`);
-          ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
+        if (!checkRateLimit(ws, message?.type)) {
+          const { signaling, stream } = ws._rateLimitState;
+          if (signaling > 2 * RATE_LIMIT_MAX_SIGNALING || stream > 2 * RATE_LIMIT_MAX_STREAM) {
+            logger.warn(`Connection cut for ignoring the rate limit: ${clientIp}`);
+            ws.terminate();
+          } else if (signaling === RATE_LIMIT_MAX_SIGNALING + 1 || stream === RATE_LIMIT_MAX_STREAM + 1) {
+            logger.warn(`Rate limit exceeded for ${clientIp}`);
+            deliver(ws, JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
+          }
           return;
         }
 
         handleMessage(ws, message);
       } catch (error) {
         logger.error('Failed to parse WebSocket message:', error.message);
-        ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON' }));
+        const garbled = checkRateLimit(ws, 'invalid');
+        if (garbled) deliver(ws, JSON.stringify({ type: 'error', message: 'Invalid JSON' }));
+        else ws.terminate();
       }
     });
 
@@ -309,20 +319,20 @@ function handleMessage(ws, message) {
   // Get peer ID if registered
   const peerId = peerRegistry.getPeerId(ws);
 
-  if (message.type !== 'stream-chunk' && message.type !== 'crew-snapshot') {
-    logger.info('Received message:', message.type, peerId ? `from ${peerId}` : '(unregistered)');
-  }
-
   // Validate message
   const validation = validateSignalingMessage(message, peerId);
   if (!validation.valid) {
     const errorList = validation.errors.join(', ');
     logger.warn(`Invalid message from ${peerId || 'unregistered peer'}:`, errorList);
-    ws.send(JSON.stringify({
+    deliver(ws, JSON.stringify({
       type: 'error',
       message: `Invalid message: ${errorList}`
     }));
     return;
+  }
+
+  if (message.type !== 'stream-chunk' && message.type !== 'crew-snapshot') {
+    logger.info('Received message:', message.type, peerId ? `from ${peerId}` : '(unregistered)');
   }
 
   // Handle message by type
@@ -333,7 +343,7 @@ function handleMessage(ws, message) {
 
     case 'ping':
       // Respond with pong and current timestamp
-      ws.send(JSON.stringify({
+      deliver(ws, JSON.stringify({
         type: 'pong',
         timestamp: Date.now()
       }));
@@ -377,7 +387,7 @@ function handleMessage(ws, message) {
         break;
       }
       logger.warn('Unknown message type:', message.type);
-      ws.send(JSON.stringify({
+      deliver(ws, JSON.stringify({
         type: 'error',
         message: `Unknown message type: ${message.type}`
       }));
@@ -484,6 +494,7 @@ function handleCreateOrJoinRoom(ws, message, peerId) {
       clearTimeout(place.awayTimer);
       place.awayTimer = null;
       place.connection = ws;
+      place.role = role; // somebody else may have come in under this ID meanwhile
       sendRoomState(ws, existingRoom, peerId, role, 'room-joined', { resumed: true });
       return;
     }

@@ -441,7 +441,7 @@ export function createControlsView({
     clear(muteBtn);
     muteBtn.appendChild(icon(muted ? 'micOff' : 'mic'));
     muteBtn.appendChild(
-      el('span', { text: mutedByHost ? 'Muted by host' : muted ? 'Muted' : 'Mute' })
+      el('span', { text: mutedByHost ? (state.me.staysMuted ? 'Muted by you and host' : 'Muted by host') : muted ? 'Muted' : 'Mute' })
     );
     muteBtn.appendChild(el('span', { className: 'kbd-hint', text: 'M', 'aria-hidden': 'true' }));
 

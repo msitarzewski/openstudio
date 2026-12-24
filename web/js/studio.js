@@ -84,6 +84,9 @@ export class Studio extends EventTarget {
     this._blobs = null;
     this._retryJoin = null;
     this._show = null; // { roomId, token } of the latest show, for its recordings
+    // What I had running, so that a reload brings back that and nothing more
+    this._running = { onAir: session?.onAir === true, recording: session?.recording === true };
+    this._unannounced = false; // I expect a green room and have not been in one
 
     this.signaling = new SignalingClient(this.state.me.peerId);
     this.signaling.roomToken = session?.token || null;
@@ -132,9 +135,11 @@ export class Studio extends EventTarget {
   /** Guest: open the microphone and ask to join the room in the address. */
   async join({ name }) {
     const wasHost = this.state.returningAs === 'host';
+    const { onAir, recording } = this._running;
+    this._unannounced = !this.state.returningAs;
     await this._enter(name, () => this._askToJoin());
     if (wasHost && this.state.me.role === 'host') {
-      await Promise.allSettled([this.goOnAir(), this.startRecording()]);
+      await Promise.allSettled([onAir && this.goOnAir(), recording && this.startRecording()]);
     }
   }
 
@@ -153,7 +158,12 @@ export class Studio extends EventTarget {
     const { me } = this.state;
     const self = this._person(me.peerId);
     if (self?.mutedBy === 'producer') {
-      throw new Error('The host has muted you. Ask them to unmute you.');
+      if (me.staysMuted) throw new Error('The host has muted you. Ask them to unmute you.');
+      // The host may open this microphone again. Its owner can still say no.
+      me.staysMuted = true;
+      this.signaling.sendMute(me.peerId, true, 'self');
+      this._changed();
+      return;
     }
     this._applyMute(me.peerId, !me.muted, 'self');
     // In the green room nobody hears us yet; _entered() tells the station later.
@@ -195,6 +205,7 @@ export class Studio extends EventTarget {
 
   async goOnAir() {
     this._requireProducer();
+    this._remember({ onAir: true });
     this._update({ onAir: { ...this.state.onAir, status: 'starting', message: null } });
     try {
       await this.broadcaster.start(this.audio.getProgramBus().getMediaStream());
@@ -206,6 +217,7 @@ export class Studio extends EventTarget {
 
   async goOffAir() {
     this._requireProducer();
+    this._remember({ onAir: false });
     this.broadcaster.stop();
     this._update({ onAir: { status: 'off', since: null, listeners: null, message: null } });
   }
@@ -223,10 +235,12 @@ export class Studio extends EventTarget {
     this._update({ recording: { status: 'recording', since: Date.now(), tracks: [] } });
     this._recordTake('mix');
     this._announceRecording();
+    this._remember({ recording: true });
   }
 
   async stopRecording() {
     if (!this.recorder.isRecording) return;
+    this._remember({ recording: false });
     const { program, tracks } = await this.recorder.stopAll();
     this._blobs = new Map();
     const list = [];
@@ -698,7 +712,8 @@ export class Studio extends EventTarget {
       this.connections.closeAll();
     }
     this._show = { roomId, token, peerId: me.peerId };
-    saveSession({ roomId, peerId: me.peerId, token, name: me.name, role });
+    this._session = { roomId, peerId: me.peerId, token, name: me.name, role };
+    this._remember();
     holdIdentity(me.peerId);
     if (role === 'host') saveShow({ roomId, token, peerId: me.peerId, startedAt: Date.now() });
     history.replaceState(null, '', `#${roomId}`);
@@ -711,7 +726,11 @@ export class Studio extends EventTarget {
     // The station may not know we are muted: we did it in the green room, or it
     // restarted. Never open a microphone its owner believes is closed.
     const self = people.find(p => p.isSelf);
-    const letBackIn = resumed && known.get(me.peerId)?.mutedBy === 'producer';
+    const letBackIn = resumed && known.get(me.peerId)?.mutedBy === 'producer' && !me.staysMuted;
+    // The page promised a green room. Nobody goes straight from there to being heard.
+    const surprised = this._unannounced && this.state.phase === 'joining';
+    this._unannounced = false;
+    if (surprised) me.muted = true;
     const stayMuted = Boolean(self && me.muted && !self.muted && !letBackIn);
     if (stayMuted) Object.assign(self, { muted: true, mutedBy: 'self' });
     for (const peerId of known.keys()) {
@@ -746,6 +765,12 @@ export class Studio extends EventTarget {
     // and stop only if the host does not come back to it.
     else this._recordingLost = setTimeout(() => this._followRecording(null), HOST_RETURN_MS);
     this._entering?.resolve();
+  }
+
+  /** Keep what is running for a reload. Only this tab sees it. */
+  _remember(change = {}) {
+    Object.assign(this._running, change);
+    if (this._session) saveSession({ ...this._session, ...this._running });
   }
 
   _announceRecording() {
@@ -785,6 +810,7 @@ export class Studio extends EventTarget {
     this._closeMic();
     this._linkStats.clear();
     this.crew = new Crew();
+    this._session = null;
     clearSession();
     this._stationTitle = undefined;
     this.signaling.roomToken = null;
@@ -1009,7 +1035,11 @@ export class Studio extends EventTarget {
       person.muted = muted;
       person.mutedBy = muted ? by : null;
     }
-    if (peerId === this.state.me.peerId) this.state.me.muted = muted;
+    const { me } = this.state;
+    if (peerId === me.peerId) {
+      me.muted = muted;
+      me.staysMuted = muted && (by === 'self' || me.staysMuted);
+    }
     this._changed();
   }
 

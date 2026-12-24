@@ -216,6 +216,14 @@ export function spokenText(heard, voiced) {
   return [...text].slice(0, CAPTION_LIMITS.textLength).join('');
 }
 
+/** Was nobody but this person ever the loudest? Orders to the studio need more than most of the time. */
+export function onlyVoice(heard, start, end, peerId) {
+  const loudest = heard.filter(({ at }) => at >= start && at <= end + SNAPSHOT_DELAY_MS)
+    .map(({ people }) => [...people].sort((a, b) => b.level - a.level)[0])
+    .filter((person) => person?.level >= SPEAKER_LEVEL);
+  return loudest.length > 0 && loudest.every((person) => person.peerId === peerId);
+}
+
 /**
  * Who was speaking, judged by whose voice was clearly loudest most of the time.
  * @param {Array<{ at: number, people: Array<{ peerId: string, name: string, level: number }> }>} heard
@@ -895,7 +903,7 @@ export class LiveCaptions extends EventEmitter {
       room.captions.push(caption);
       if (room.captions.length > this.limits.recent) room.captions.shift();
       this.#tell(room, eventText('caption', forListeners(caption), caption.id));
-      this.emit('caption', { roomId: room.roomId, caption });
+      this.emit('caption', { roomId: room.roomId, caption, alone: onlyVoice(room.heard, start, end, caption.speakerId) });
     }
     this.#announce(room);
   }

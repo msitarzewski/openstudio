@@ -14,6 +14,8 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 - **Icecast is off unless you set `ICECAST_ENABLED=1`.** Without it, `/stream/live.opus` and players that point at Icecast get nothing. Listeners can use the station's own page instead.
 - **Behind a proxy, set `TRUST_PROXY`**, or all visitors share one set of limits. Use `1` for a single proxy. With more than one, `1` sees only the nearest; behind Cloudflare use `cloudflare`.
 - **Shows are now recorded on the server's disk**, up to 20 GB of recordings and 50 GB of episodes, in `data/`. Lower `TAKES_MAX_GB` and `EPISODES_MAX_GB` on a small machine, and back up `data/`: it holds the station's keys.
+- **Behind a proxy on the same computer, set `BIND_ADDRESS=127.0.0.1`**, so that nobody can go around it.
+- **Icecast in `docker-compose.yml` now listens on this computer only.**
 - Scripts that call `/api/export/*` or `/api/capabilities` stop working.
 
 ### Added
@@ -41,6 +43,17 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 - **Each browser makes its own mix-minus.** Return feeds are gone, and with them the lost-feed problem of issue #16.
 - **`npm start` now reads `.env`.** Behind a proxy, set `TRUST_PROXY`.
 - Recordings are deleted after 7 days, unpublished episodes after 90. Both can be changed in `.env`.
+
+### Security
+
+- Dependencies updated: `ws` and `archiver`, with known holes in what they brought along.
+- A small upload can no longer unpack to fill the disk, and 5 GB always stay free. Recordings are only read as the format they claim to be.
+- Uploads held in memory, log entries and connections that ignore the limits are bounded.
+- `/stream/*` passes on sound only. Icecast gets only the show on the station's own address.
+- Nobody who expects a green room is heard without one: they come in muted. A reload brings back what was on air or recording, and nothing more.
+- Someone the host muted can add their own mute, so the host cannot open that microphone.
+- An order by voice counts only when the host was the only one talking.
+- A link with a wrong token no longer replaces a saved one in the episode editor, and the MP3 download no longer has it in its address.
 
 ### Removed
 

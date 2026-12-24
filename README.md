@@ -34,7 +34,7 @@ One command, one process, one port. No Docker, no Icecast, no account. One click
 
 Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker run -p 6736:6736 -v openstudio-data:/data openstudio`
 
-> Browsers only allow microphones on `localhost` or over **https**. To have guests from elsewhere, put the studio behind a proxy such as Caddy (see `deploy/`), and set `TRUST_PROXY=1`. Behind Cloudflare use `TRUST_PROXY=cloudflare`.
+> Browsers only allow microphones on `localhost` or over **https**. To have guests from elsewhere, put the studio behind a proxy such as Caddy (see `deploy/`), and set `TRUST_PROXY=1`. Behind Cloudflare use `TRUST_PROXY=cloudflare`. If the proxy runs on the same computer, also set `BIND_ADDRESS=127.0.0.1`.
 
 Upgrading from 0.3? Read the [upgrade notes](CHANGELOG.md#upgrading-from-032) first.
 

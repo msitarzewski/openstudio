@@ -1,6 +1,6 @@
 /**
  * Shipped Episode Editor Entry Point (web/edit.html?id=<episode>#token=<token>).
- * Immediately moves #token into localStorage and cleans the URL address bar.
+ * Takes #token out of the address bar and, when it works, keeps it in localStorage.
  */
 
 import { createEditorApi } from './editor-api.js';
@@ -11,35 +11,42 @@ const TOKEN_PREFIX = 'openstudio.episodeToken.';
 const params = new URLSearchParams(location.search);
 const episodeId = (params.get('id') || '').trim();
 
-let token = '';
-if (location.hash) {
-  const hashParams = new URLSearchParams(location.hash.slice(1));
-  const hashToken = (hashParams.get('token') || '').trim();
-  if (hashToken && episodeId) {
-    token = hashToken;
-    try {
-      localStorage.setItem(TOKEN_PREFIX + episodeId, token);
-    } catch {
-      // Private browsing fallback: keep in memory for this session
-    }
-    history.replaceState(null, '', location.pathname + location.search);
+const api = createEditorApi();
+
+function savedToken() {
+  try {
+    return localStorage.getItem(TOKEN_PREFIX + episodeId) || '';
+  } catch {
+    return ''; // private browsing
   }
 }
 
-if (!token && episodeId) {
+/** A link only replaces the saved token once the station accepts it: anybody can make a link. */
+async function findToken() {
+  const saved = episodeId ? savedToken() : '';
+  const linked = (new URLSearchParams(location.hash.slice(1)).get('token') || '').trim();
+  if (!linked || !episodeId) return saved;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (linked === saved) return saved;
   try {
-    token = localStorage.getItem(TOKEN_PREFIX + episodeId) || '';
+    await api.getEpisode(episodeId, linked);
   } catch {
-    token = '';
+    if (saved) return saved;
   }
+  try {
+    localStorage.setItem(TOKEN_PREFIX + episodeId, linked);
+  } catch {
+    // Private browsing: keep it in memory for this visit
+  }
+  return linked;
 }
 
 const root = document.getElementById('editor-app');
 if (root) {
   mountEditorApp({
-    api: createEditorApi(),
+    api,
     episodeId,
-    token,
+    token: await findToken(),
     root,
   });
 }

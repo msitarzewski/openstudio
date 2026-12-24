@@ -24,13 +24,15 @@ import { createReadStream } from 'fs';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import { promisify } from 'util';
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import * as logger from './logger.js';
 import { cleanName } from './show.js';
+import { AddressLimit } from './studio-api.js';
 
 const run = promisify(execFile);
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const UPLOADS = { 'audio/webm': 'webm', 'audio/mp4': 'm4a' };
+const DEMUXERS = { 'audio/webm': 'matroska', 'audio/mp4': 'mov', 'audio/wav': 'wav' };
 const EXTENSIONS = { ...UPLOADS, 'audio/wav': 'wav' }; // the AI voice, which is made here
 const MB = 1024 * 1024;
 const WAV_HEADER = 44;
@@ -50,6 +52,10 @@ export const LIMITS = {
   voices: 100,                // AI voices that are remembered for a show
   zips: 2,                    // converted at the same time
   downloads: 10,              // of all tracks, at the same time
+  uploads: 40,                // pieces held in memory at the same time
+  uploadsPerAddress: 12,
+  zipBytes: Number(process.env.TAKES_MAX_GB || 20) * 1024 * MB, // of converted tracks, for one download
+  watchMs: 500,               // how often the size of converted tracks is checked
   stalledMs: 60 * 1000,       // a download that does not move for this long is over
   totalBytes: Number(process.env.TAKES_MAX_GB || 20) * 1024 * MB,
   keepMs: Number(process.env.TAKES_KEEP_DAYS || 7) * 24 * 60 * 60 * 1000
@@ -68,6 +74,28 @@ class Refusal extends Error {
   }
 }
 
+// The station is rarely the only thing on its disk
+const KEEP_FREE = 5 * 1024 * MB;
+
+/** @returns {Promise<boolean>} whether this many bytes fit, with some room left for everybody else */
+export async function diskHasRoom(folder, bytes = 0) {
+  try {
+    const { bavail, bsize } = await fs.statfs(folder);
+    return bavail * bsize - bytes > KEEP_FREE;
+  } catch {
+    return true; // not known here
+  }
+}
+
+/** Bytes in the files directly inside a folder. */
+export async function folderSize(folder) {
+  let bytes = 0;
+  for (const name of await fs.readdir(folder).catch(() => [])) {
+    bytes += (await fs.stat(path.join(folder, name)).catch(() => null))?.size ?? 0;
+  }
+  return bytes;
+}
+
 /**
  * @param {object} deps
  * @param {string} deps.dir - where recordings are kept
@@ -80,6 +108,8 @@ class Refusal extends Error {
  */
 export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, nameIn = () => undefined, limits = LIMITS }) {
   let writing = Promise.resolve(); // one write at a time, so that what was counted is still true
+  const uploads = new AddressLimit(limits.uploadsPerAddress ?? LIMITS.uploadsPerAddress);
+  let uploading = 0;
   const zips = new Map(); // room -> { stop, done, from, converting }
   const workDir = path.join(dir, '.work');
   const ready = fs.rm(workDir, { recursive: true, force: true }); // left by a process that was killed
@@ -196,6 +226,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     }
     total ||= await measure();
     const used = total.byAddress.get(meta.from) || 0;
+    if (!await diskHasRoom(dir, body.length)) throw new Refusal(507, 'This station has no room for more recordings.');
     if (total.bytes + body.length > limits.totalBytes ||
       (!meta.priority && (total.bytes + body.length > limits.totalBytes * SHARED || used + body.length > limits.totalBytes * PER_ADDRESS))) {
       throw new Refusal(507, 'This station has no room for more recordings.');
@@ -312,6 +343,12 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     await ready;
     await fs.mkdir(workDir, { recursive: true, mode: 0o700 });
     const work = await fs.mkdtemp(path.join(workDir, 'tracks-'));
+    // A small upload can unpack to something enormous, so look while it grows
+    const tooMuch = new AbortController();
+    const guard = setInterval(async () => {
+      if (await folderSize(work) > (limits.zipBytes ?? LIMITS.zipBytes) || !await diskHasRoom(work)) tooMuch.abort();
+    }, limits.watchMs ?? LIMITS.watchMs);
+    signal.addEventListener('abort', () => tooMuch.abort(), { once: true });
     try {
       // Recording starts with the host, so a take that claims to be much older
       // comes from a wrong clock. It is included, but cannot be lined up.
@@ -327,19 +364,21 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
         const delay = plausible(take) ? Math.round(take.startedAt - start) : 0;
         try {
           await run('ffmpeg', [
-            '-v', 'error', '-i', audioPath(roomId, take),
-            '-af', `adelay=${delay}:all=1`,
+            '-v', 'error', '-protocol_whitelist', 'file', '-f', DEMUXERS[take.mimeType], '-i', audioPath(roomId, take),
+            '-t', String(MAX_SHOW_MS / 1000), '-af', `adelay=${delay}:all=1`,
             '-ar', '48000', '-c:a', 'flac', file
-          ], { signal, timeout: CONVERT_MS });
+          ], { signal: tooMuch.signal, timeout: CONVERT_MS });
           files.push({ file, name });
         } catch (error) {
-          if (signal.aborted) break;
+          if (tooMuch.signal.aborted) break;
           // One damaged take must not cost the host all the others.
           logger.warn(`Take ${take.takeId} could not be converted:`, error.message.slice(0, 300));
           files.push({ file: audioPath(roomId, take), name: `damaged/${name.replace(/flac$/, EXTENSIONS[take.mimeType])}` });
         }
       }
+      clearInterval(guard);
       if (signal.aborted) throw new Refusal(503, 'This download was stopped.');
+      if (tooMuch.signal.aborted) throw new Refusal(507, 'All tracks together are too large for this station. Download them one at a time.');
       if (files.every(({ name }) => name.startsWith('damaged/'))) throw new Refusal(422, 'These recordings are damaged.');
       res.writeHead(200, {
         'Content-Type': 'application/zip',
@@ -347,7 +386,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
         'Cache-Control': 'no-store'
       });
       entry.converting = false;
-      const zip = archiver('zip', { store: true }); // FLAC does not compress further
+      const zip = new ZipArchive({ store: true }); // FLAC does not compress further
       for (const { file, name } of files) zip.file(file, { name });
       zip.finalize().catch(() => {}); // pipeline reports what goes wrong
       let moved = -1;
@@ -366,6 +405,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
         clearInterval(watch);
       }
     } finally {
+      clearInterval(guard);
       await fs.rm(work, { recursive: true, force: true });
     }
   }
@@ -395,8 +435,20 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     if (rest.length) throw new Refusal(404, 'Not found.');
 
     if (req.method === 'PUT' && ID.test(item || '')) {
-      const body = await readBody(req);
-      return reply(200, await inTurn(() => append(roomId, item, url.searchParams, payload, body, addressOf(req))));
+      // Each piece is in memory until it is written
+      const done = uploading < (limits.uploads ?? LIMITS.uploads) && uploads.take(clientIp(req));
+      if (!done) {
+        res.setHeader('Connection', 'close'); // without reading the rest
+        throw new Refusal(503, 'Too many uploads at once. Try again in a moment.'); // browsers do, by themselves
+      }
+      uploading += 1;
+      try {
+        const body = await readBody(req);
+        return reply(200, await inTurn(() => append(roomId, item, url.searchParams, payload, body, addressOf(req))));
+      } finally {
+        uploading -= 1;
+        done();
+      }
     }
 
     if (req.method !== 'GET') throw new Refusal(405, 'Not allowed.');

@@ -4,7 +4,7 @@
 
 import WebSocket from 'ws';
 
-const ws = new WebSocket('ws://localhost:6736');
+const ws = new WebSocket(process.env.WS_URL || 'ws://localhost:6736');
 
 ws.on('open', () => {
   console.log('✓ Connected to WebSocket server');

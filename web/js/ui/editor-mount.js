@@ -871,10 +871,23 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     hidden: true,
   }, [renderProgressFill]);
 
-  const downloadMp3Link = el('a', {
+  const downloadMp3Btn = el('button', {
+    type: 'button',
     className: 'btn btn-primary',
-    download: '',
     hidden: true,
+    onclick: async () => {
+      downloadMp3Btn.disabled = true;
+      try {
+        const url = URL.createObjectURL(await api.downloadFile(episodeId, token));
+        const name = (draft.title || 'episode').replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'episode';
+        el('a', { href: url, download: `${name}.mp3` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } catch (error) {
+        renderStatusText.textContent = error.message || 'Could not download this episode.';
+      } finally {
+        downloadMp3Btn.disabled = false;
+      }
+    },
   }, [icon('download'), el('span', { text: 'Download MP3' })]);
 
   const rerenderBtn = el('button', {
@@ -979,7 +992,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
           el('h3', { className: 'invite-section-title', text: 'Download' }),
           renderStatusText,
           renderProgressBar,
-          el('div', { className: 'finish-download-row' }, [downloadMp3Link, rerenderBtn]),
+          el('div', { className: 'finish-download-row' }, [downloadMp3Btn, rerenderBtn]),
         ]),
         publishSection,
       ]),
@@ -1552,7 +1565,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       renderProgressBar.hidden = false;
       renderProgressBar.setAttribute('aria-valuenow', String(pct ?? 0));
       renderProgressFill.style.width = `${pct ?? 15}%`;
-      downloadMp3Link.hidden = true;
+      downloadMp3Btn.hidden = true;
       rerenderBtn.hidden = true;
       publishSection.hidden = true;
     } else if (status === 'rendered') {
@@ -1560,10 +1573,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
         ? 'Your finished MP3 is ready. You made edits after rendering — render again to include them.'
         : 'Your finished MP3 is ready to download or publish.';
       renderProgressBar.hidden = true;
-      downloadMp3Link.hidden = false;
-      downloadMp3Link.href = api.fileUrl(episodeId, token);
-      const safeName = (draft.title || 'episode').replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'episode';
-      downloadMp3Link.setAttribute('download', `${safeName}.mp3`);
+      downloadMp3Btn.hidden = false;
       rerenderBtn.hidden = !dirtySinceRender;
       publishSection.hidden = false;
 
@@ -1585,14 +1595,14 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     } else if (status === 'failed') {
       renderStatusText.textContent = episode.message || 'Something went wrong while finishing the episode.';
       renderProgressBar.hidden = true;
-      downloadMp3Link.hidden = true;
+      downloadMp3Btn.hidden = true;
       rerenderBtn.hidden = false;
       rerenderBtn.textContent = 'Try again';
       publishSection.hidden = true;
     } else {
       renderStatusText.textContent = 'Ready to mix your finished MP3.';
       renderProgressBar.hidden = true;
-      downloadMp3Link.hidden = true;
+      downloadMp3Btn.hidden = true;
       rerenderBtn.hidden = false;
       rerenderBtn.textContent = 'Render episode';
       publishSection.hidden = true;
@@ -1629,8 +1639,8 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       finishDialog.setAttribute('open', '');
     }
     renderFinishDialog();
-    if (!downloadMp3Link.hidden) {
-      downloadMp3Link.focus();
+    if (!downloadMp3Btn.hidden) {
+      downloadMp3Btn.focus();
     }
     if (episode.status !== 'rendered' && episode.status !== 'rendering') {
       await startRender();
