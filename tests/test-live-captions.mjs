@@ -328,7 +328,13 @@ test('what the AI said is marked, whatever the browser of the host reports', nee
 });
 
 test('one whisper at a time for all rooms, and rooms take turns', needsFfmpeg, async (t) => {
-  const fake = fakeWhisper(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); return 'Hello there everyone.'; });
+  const queued = (roomId) => captions.rooms.get(roomId)?.waiting.length > 0;
+  const fake = fakeWhisper(async (call, options, count) => {
+    // Rooms can only take turns once both have something to say
+    if (count === 1) await until(() => queued('a') && queued('b'), 'speech from both rooms');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return 'Hello there everyone.';
+  });
   const { captions, heard, broadcast } = setup(t, fake);
   const bytes = webm(sound([[0.2, 0], [5, 0.2], [0.8, 0], [5, 0.2], [0.8, 0], [5, 0.2], [0.8, 0]]));
   const pushes = [broadcast(bytes, 'a'), broadcast(bytes, 'b')];
