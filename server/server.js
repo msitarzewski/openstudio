@@ -9,14 +9,14 @@ import './lib/env.js'; // first: the others read their settings while loading
 import http from 'http';
 import path from 'node:path';
 import * as logger from './lib/logger.js';
-import { captions, createWebSocketServer, getClientIp, relay, setIceConfig, setStation, studioApi } from './lib/websocket-server.js';
+import { captions, createWebSocketServer, getClientIp, mind, nameIn, producer, questions, relay, setIceConfig, setStation, setTakes, studioApi, tableVoice } from './lib/websocket-server.js';
 import { loadConfig } from './lib/config-loader.js';
 import { serveStatic } from './lib/static-server.js';
 import { proxyIcecastListener } from './lib/icecast-listener-proxy.js';
 import { DATA_DIR, loadStationKey, signEpisodeToken, verifyToken } from './lib/auth.js';
 import { createTakes } from './lib/takes.js';
 import { createEpisodes } from './lib/episodes.js';
-import { createNetwork } from './lib/network.js';
+import { createNetwork, loadIdentity, signCard } from './lib/network.js';
 import { createStation } from './lib/station.js';
 import * as transcriber from './lib/whisper-transcriber.js';
 import * as podcast from './lib/podcast.js';
@@ -26,8 +26,10 @@ const takes = createTakes({
   dir: TAKES_DIR,
   verifyToken,
   clientIp: getClientIp,
-  isPriority: (roomId) => station.isOnStation(roomId)
+  isPriority: (roomId) => station.isOnStation(roomId),
+  nameIn
 });
+setTakes(takes);
 
 // Load and validate station manifest (fail fast if invalid)
 let config;
@@ -50,6 +52,7 @@ function publicUrl(req) {
 }
 
 const stationKey = loadStationKey();
+const identity = loadIdentity(DATA_DIR);
 const episodes = createEpisodes({
   dir: path.join(DATA_DIR, 'episodes'),
   takes,
@@ -59,9 +62,11 @@ const episodes = createEpisodes({
   transcriber,
   podcast,
   station: { description: `Shows from ${config.name}`, ...config.podcast, name: config.name },
+  sign: (statement) => signCard(statement, identity),
   stationKey: stationKey.key,
   baseUrl: publicUrl,
-  clientIp: getClientIp
+  clientIp: getClientIp,
+  mind
 });
 const station = createStation({
   dir: DATA_DIR,
@@ -77,6 +82,7 @@ const station = createStation({
 setStation(station);
 const network = createNetwork({
   dir: DATA_DIR,
+  identity,
   mayBeCarried: process.env.STATION_MAY_BE_CARRIED === '1',
   checkKey: station.checkKey,
   ownCard: () => ({ name: config.name, description: config.podcast?.description || '', live: station.ownLive() }),
@@ -175,6 +181,12 @@ function route(req, res) {
   // Outside agents watching a room (/api/crew/*)
   if (studioApi.handle(req, res)) return;
 
+  // What the AI voice at a table says (/api/voice/*)
+  if (tableVoice.handle(req, res)) return;
+
+  // Listeners who ask something (/api/live/<room>/questions)
+  if (questions.handle(req, res)) return;
+
   // What is being said on a live show
   if (captions.handle(req, res)) return;
 
@@ -244,7 +256,8 @@ async function gracefulShutdown(signal) {
   }, 10000).unref();
 
   network.close();
-  await Promise.all([captions.close(), episodes.close(), takes.close()]);
+  await tableVoice.close(); // before the takes, which get its last answer
+  await Promise.all([producer.close(), captions.close(), episodes.close(), takes.close()]);
   // Listeners' streams never end on their own
   httpServer.closeAllConnections();
   logger.info('Station closed');

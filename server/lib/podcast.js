@@ -136,6 +136,9 @@ export function buildFeed({ station = {}, episodes = [] } = {}) {
     );
     optionalTag(lines, '      ', 'description', episode.description);
     optionalTag(lines, '      ', 'itunes:author', episode.author);
+    if (episode.voicesUrl) {
+      lines.push(`      <atom:link href="${xml(episode.voicesUrl)}" rel="describedby" type="application/json"/>`);
+    }
 
     const chapters = sortedChapters(episode.chapters, episode.duration);
     if (chapters.length > 0) {

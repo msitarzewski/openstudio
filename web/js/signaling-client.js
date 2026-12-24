@@ -154,6 +154,12 @@ export class SignalingClient extends EventTarget {
       case 'crew-cue':
       case 'crew-token':
       case 'station-claimed':
+      case 'voice-state':
+      case 'voice-clip':
+      case 'voice-stop':
+      case 'producer-notes':
+      case 'questions':
+      case 'direction':
         this.dispatchEvent(new CustomEvent(message.type, { detail: message }));
         break;
 

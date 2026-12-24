@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading from 0.3.2
+
+Finish running shows first: the restart ends them, and open tabs need a reload.
+
+- **Icecast is off unless you set `ICECAST_ENABLED=1`.** Without it, `/stream/live.opus` and players that point at Icecast get nothing. Listeners can use the station's own page instead.
+- **Behind a proxy, set `TRUST_PROXY`**, or all visitors share one set of limits. Use `1` for a single proxy. With more than one, `1` sees only the nearest; behind Cloudflare use `cloudflare`.
+- **Shows are now recorded on the server's disk**, up to 20 GB of recordings and 50 GB of episodes, in `data/`. Lower `TAKES_MAX_GB` and `EPISODES_MAX_GB` on a small machine, and back up `data/`: it holds the station's keys.
+- Scripts that call `/api/export/*` or `/api/capabilities` stop working.
+
 ### Added
 
 - **One click to broadcast.** "Go live" opens the microphone, goes on air and records. The server passes the show on to listeners itself; Icecast is optional.
@@ -14,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every voice recorded in its owner's browser** and uploaded in pieces, so bad internet does not reach the recording.
 - **Episode editor**: cut audio by cutting text, remove ums and long pauses, add chapters, export a -16 LUFS MP3, publish to `/podcast.xml`.
 - **AI crew members** that follow the show and suggest, and **live captions**.
+- **The Table.** The studio is a room: seats, lamps that follow the voices, and sound from where each person sits (only in the studio; the show itself stays centred).
+- **An AI voice at the table**, always marked as one, with a local language model and local speech.
+- **A producer that listens**: running order, open questions, the next question, moments worth a clip. The moments and chapters wait in the editor after the show.
+- **Direction by voice** for hosts: "Studio, bring Micah in".
+- **Questions from listeners**, and captions translated in the listener's browser.
+- **Tall video clips** from selected words.
+- **A signed record of the voices** with every published episode: which ones were the studio's AI.
 - **A permanent station address** with a schedule, and friends that can carry each other's live shows.
 
 - **`setup-ai.sh`** one-shot bootstrap script for the AI pipeline. It clones and builds `whisper.cpp`, downloads the default Whisper model into `models/`, and prompts for LLM provider settings in `.env`. Thanks to @avezou (#12).
@@ -27,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- `/api/export/*` and `/api/capabilities`. The episode editor replaces them.
+- `/api/export/*` and `/api/capabilities`, and with them `server/lib/capabilities.js`, `server/test-clean.js` and `web/test-client.js`. The episode editor replaces them.
 
 ### Fixed
 

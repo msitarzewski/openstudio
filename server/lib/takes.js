@@ -10,10 +10,15 @@
  *
  * Every request carries the sender's room token. People can add only to their
  * own takes. Files are deleted after TAKES_KEEP_DAYS.
+ *
+ * Each answer of an AI voice is a take too: role 'ai', added with keepVoice().
+ *
+ * notes.json, next to the takes, has what the producer noted during the show, one
+ * entry for each time it was on air. It is deleted together with them.
  */
 
 import { execFile } from 'child_process';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import { createReadStream } from 'fs';
 import path from 'path';
@@ -25,8 +30,10 @@ import { cleanName } from './show.js';
 
 const run = promisify(execFile);
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const EXTENSIONS = { 'audio/webm': 'webm', 'audio/mp4': 'm4a' };
+const UPLOADS = { 'audio/webm': 'webm', 'audio/mp4': 'm4a' };
+const EXTENSIONS = { ...UPLOADS, 'audio/wav': 'wav' }; // the AI voice, which is made here
 const MB = 1024 * 1024;
+const WAV_HEADER = 44;
 const SWEEP_MS = 60 * 60 * 1000;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
 const CONVERT_MS = 10 * 60 * 1000;
@@ -39,6 +46,8 @@ export const LIMITS = {
   guestTakes: 20,             // for each guest
   guestBytes: 1024 * MB,
   roomBytes: Number(process.env.TAKES_MAX_GB || 20) * 256 * MB, // a quarter of the station's space
+  noteParts: 50,              // times on air whose notes are kept
+  voices: 100,                // AI voices that are remembered for a show
   zips: 2,                    // converted at the same time
   downloads: 10,              // of all tracks, at the same time
   stalledMs: 60 * 1000,       // a download that does not move for this long is over
@@ -65,9 +74,11 @@ class Refusal extends Error {
  * @param {(token: string) => { valid: boolean, payload?: object }} deps.verifyToken
  * @param {(req: import('http').IncomingMessage) => string} deps.clientIp
  * @param {(roomId: string) => boolean} [deps.isPriority] - this show is on the station's own address
+ * @param {(roomId: string, peerId: string) => string|undefined} [deps.nameIn] - what somebody is called at the table.
+ *   It can differ from what their browser says, because nobody gets the name of an AI voice.
  * @param {object} [deps.limits]
  */
-export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, limits = LIMITS }) {
+export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, nameIn = () => undefined, limits = LIMITS }) {
   let writing = Promise.resolve(); // one write at a time, so that what was counted is still true
   const zips = new Map(); // room -> { stop, done, from, converting }
   const workDir = path.join(dir, '.work');
@@ -86,9 +97,10 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     }
   }
 
-  async function writeMeta(roomId, meta) {
-    const target = metaPath(roomId, meta.takeId);
-    await fs.writeFile(`${target}.new`, JSON.stringify(meta), { mode: 0o600 });
+  const writeMeta = (roomId, meta) => writeWhole(metaPath(roomId, meta.takeId), meta);
+
+  async function writeWhole(target, value) {
+    await fs.writeFile(`${target}.new`, JSON.stringify(value), { mode: 0o600 });
     await fs.rename(`${target}.new`, target); // never leaves a half-written file
   }
 
@@ -102,7 +114,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     }
     const takes = [];
     for (const name of names) {
-      if (!name.endsWith('.json')) continue;
+      if (!name.endsWith('.json') || !ID.test(name.slice(0, -5))) continue;
       const meta = await readMeta(roomId, name.slice(0, -5));
       if (meta) takes.push({ ...meta, size: await sizeOf(audioPath(roomId, meta)) });
     }
@@ -144,17 +156,17 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     if (!meta) {
       const mimeType = String(query.get('type')).split(';')[0];
       const startedAt = Number(query.get('startedAt'));
-      if (!EXTENSIONS[mimeType] || !Number.isFinite(startedAt) || startedAt < Date.now() - limits.keepMs || startedAt > Date.now() + CLOCK_SLACK_MS) {
+      if (!UPLOADS[mimeType] || !Number.isFinite(startedAt) || startedAt < Date.now() - limits.keepMs || startedAt > Date.now() + CLOCK_SLACK_MS) {
         throw new Refusal(400, 'A new take needs an audio type and a start time.');
       }
-      const present = await list(roomId);
+      const present = (await list(roomId)).filter(take => take.role !== 'ai'); // its answers take nobody's place
       const own = present.filter(take => take.peerId === person.peerId).length;
       if (!producer && (own >= limits.guestTakes || present.length >= limits.takesPerRoom * SHARED)) throw new Refusal(429, 'You have sent too many takes for this show.');
       if (present.length >= limits.takesPerRoom) throw new Refusal(429, 'This show has too many takes.');
       meta = {
         takeId,
         peerId: person.peerId,
-        name: cleanName(query.get('name')) || 'Guest',
+        name: cleanName(nameIn(roomId, person.peerId) || query.get('name')) || 'Guest',
         // Only the people running the show hold the finished mix
         kind: query.get('kind') === 'mix' && producer ? 'mix' : 'voice',
         mimeType,
@@ -196,6 +208,63 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     }
     if (query.get('final') === '1' && !meta.complete) await writeMeta(roomId, { ...meta, complete: true });
     return { size: size + body.length };
+  }
+
+  /**
+   * Keep one answer of the AI voice. That it spoke is written down first and apart
+   * from the sound: it can be heard in the full show, also when its own track is lost.
+   */
+  async function addVoice(roomId, { peerId, name, address, startedAt, wav }) {
+    await fs.mkdir(path.join(dir, roomId), { recursive: true, mode: 0o700 });
+    const others = await readKept(voicesPath(roomId));
+    const before = others.find(voice => voice.peerId === peerId);
+    const endedAt = startedAt + (wav.length - WAV_HEADER) / wav.readUInt32LE(28) * 1000; // 28: bytes per second
+    if (before) Object.assign(before, { start: Math.min(before.start, startedAt), end: Math.max(before.end, endedAt) });
+    else others.push({ peerId, name, start: startedAt, end: endedAt });
+    await writeWhole(voicesPath(roomId), others.slice(-limits.voices));
+
+    const present = await list(roomId);
+    if (present.filter(take => take.role === 'ai').length >= limits.takesPerRoom) throw new Error('this show has too many of them');
+    total ||= await measure();
+    const from = shareOf(address); // of whoever let it sit down, like their own recordings
+    const used = total.byAddress.get(from) || 0;
+    const priority = isPriority(roomId);
+    if (wav.length + present.reduce((sum, { size }) => sum + size, 0) > limits.roomBytes * SHARED
+      || total.bytes + wav.length > limits.totalBytes * (priority ? 1 : SHARED)
+      || (!priority && used + wav.length > limits.totalBytes * PER_ADDRESS)) {
+      throw new Error('there is no room for more recordings');
+    }
+    const meta = {
+      takeId: randomUUID(), peerId, name, kind: 'voice', mimeType: 'audio/wav', startedAt, role: 'ai', from, complete: true,
+      ...(priority && { priority })
+    };
+    await fs.writeFile(audioPath(roomId, meta), wav, { mode: 0o600 });
+    await writeMeta(roomId, meta); // last, so that nobody finds a take without its sound
+    total.bytes += wav.length;
+    total.byAddress.set(from, used + wav.length);
+  }
+
+  const notesPath = (roomId) => path.join(dir, roomId, 'notes.json');
+
+  const voicesPath = (roomId) => path.join(dir, roomId, 'voices.json');
+
+  /** A list that is kept beside the recordings. */
+  async function readKept(file) {
+    try {
+      return JSON.parse(await fs.readFile(file, 'utf8'));
+    } catch (error) {
+      // A damaged list must not cost anyone the show itself
+      if (error.code !== 'ENOENT') logger.warn('What was noted about a show could not be read:', error.message);
+      return [];
+    }
+  }
+
+  /** @returns {Promise<boolean>} false when the show has no recordings that they could belong to */
+  async function addNotes(roomId, { id, segments, moments }) {
+    if (!ID.test(roomId) || !(await list(roomId)).length) return false;
+    const others = (await readKept(notesPath(roomId))).filter(part => part.id !== id);
+    await writeWhole(notesPath(roomId), [...others, { id, segments, moments }].slice(-limits.noteParts));
+    return true;
   }
 
   async function measure() {
@@ -252,7 +321,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
       const start = Math.min(...takes.filter(plausible).map(take => take.startedAt));
       const files = [];
       for (const [index, take] of takes.entries()) {
-        const label = take.kind === 'mix' ? 'Full show' : take.name;
+        const label = take.kind === 'mix' ? 'Full show' : take.role === 'ai' ? `${take.name} - AI voice` : take.name;
         const name = `${String(index + 1).padStart(2, '0')} ${label.replace(/[^\p{L}\p{N} _-]+/gu, '_')}.flac`;
         const file = path.join(work, `${index}.flac`);
         const delay = plausible(take) ? Math.round(take.startedAt - start) : 0;
@@ -308,7 +377,8 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
   }
 
   /** Enough to tell addresses apart, without keeping the addresses themselves. */
-  const addressOf = (req) => createHash('sha256').update(`takes ${clientIp(req)}`).digest('base64url').slice(0, 16);
+  const shareOf = (address) => createHash('sha256').update(`takes ${address}`).digest('base64url').slice(0, 16);
+  const addressOf = (req) => shareOf(clientIp(req));
 
   async function answer(req, res, url) {
     const reply = (status, body) => {
@@ -364,6 +434,31 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
   return {
     sweep: (now) => inTurn(() => sweep(now)),
     list,
+    /**
+     * @param {string} roomId
+     * @param {{ peerId: string, name: string, address: string, startedAt: number, wav: Buffer }} take - wav: from writeWav()
+     * @returns {Promise<void>}
+     */
+    keepVoice: (roomId, take) => inTurn(() => addVoice(roomId, take)),
+    /**
+     * Which AI voices spoke while the show was recorded, from when until when
+     * (epoch milliseconds). Also those whose own recordings could not be kept.
+     * @returns {Promise<Array<{ peerId: string, name: string, start: number, end: number }>>}
+     */
+    voices: (roomId) => inTurn(() => readKept(voicesPath(roomId))),
+    /** Keep the producer's notes with the recordings; the same id replaces what was kept before. */
+    keepNotes: (roomId, notes) => inTurn(() => addNotes(roomId, notes)),
+    /**
+     * What was noted during the whole show. Times are epoch milliseconds.
+     * @returns {Promise<{ segments: Array<{ id, at, title }>, moments: Array<{ id, start, end, title, quote }> }>}
+     */
+    notes: (roomId) => inTurn(async () => { // after what is still being written
+      const parts = await readKept(notesPath(roomId));
+      return {
+        segments: parts.flatMap(({ segments }) => segments).sort((a, b) => a.at - b.at),
+        moments: parts.flatMap(({ moments }) => moments).sort((a, b) => a.start - b.start)
+      };
+    }),
     /** Stop what is running and clear up after it. */
     async close() {
       clearInterval(timer);

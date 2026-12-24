@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -21,6 +21,7 @@ process.env.JWT_SECRET = 'test-secret';
 let model = () => ({ status: 500 });
 const asked = [];
 const modelServer = http.createServer(async (req, res) => {
+  if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'stand-in' }] }));
   let body = '';
   for await (const piece of req) body += piece;
   asked.push(JSON.parse(body));
@@ -32,7 +33,8 @@ process.env.LLM_BASE_URL = `http://127.0.0.1:${modelServer.address().port}/v1`;
 const jwt = createRequire(new URL('../server/package.json', import.meta.url))('jsonwebtoken');
 const { generateRoomToken, verifyToken } = await import('../server/lib/auth.js');
 const { createTakes } = await import('../server/lib/takes.js');
-const { createEpisodes, mergeCuts, shiftChapters } = await import('../server/lib/episodes.js');
+const { createEpisodes, fitMoments, mergeCuts, placeChapters, placeMoments, shiftChapters } = await import('../server/lib/episodes.js');
+const { loadIdentity, signCard } = await import('../server/lib/network.js');
 const podcast = await import('../server/lib/podcast.js');
 const whisper = await import('../server/lib/whisper-transcriber.js');
 
@@ -43,6 +45,7 @@ const root = mkdtempSync(path.join(os.tmpdir(), 'openstudio-episodes-test-'));
 const takesDir = path.join(root, 'takes');
 const takes = createTakes({ dir: takesDir, verifyToken });
 const STATION_KEY = 'the-station-key';
+const identity = loadIdentity(root);
 const TONES = [400, 600, 900, 1300, 1700, 2100, 2500, 2900, 3300, 3700]; // one per second
 const SECOND = 1000;
 const servers = [];
@@ -73,6 +76,7 @@ async function openStation({ dir = mkdtempSync(path.join(root, 'episodes-')), he
     transcriber,
     podcast,
     station: { name: 'Test FM', description: 'Tones & more' },
+    sign: statement => signCard(statement, identity),
     stationKey: STATION_KEY,
     baseUrl: () => `${base}/`,
     ...rest,
@@ -140,7 +144,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function makeAudio(name, source) {
   const file = path.join(root, name);
-  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', source, '-c:a', name.endsWith('webm') ? 'libopus' : 'aac', '-b:a', '128k', file]);
+  const codec = { webm: 'libopus', wav: 'pcm_s16le' }[name.split('.').pop()] ?? 'aac';
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', source, '-c:a', codec, '-b:a', '128k', file]);
   return file;
 }
 
@@ -258,6 +263,120 @@ test('chapters move with the cuts', () => {
   assert.deepEqual(shiftChapters([{ at: 2.5, title: 'Inside' }], [{ start: 2, end: 3 }], 10), [{ at: 2, title: 'Inside' }]);
 });
 
+/** 'One two. Three' from 10 s: a word every half second, each 0.4 s long. */
+const say = (text, from, speaker = 's1') => text.split(' ').map((word, i) => ({ start: from + i / 2, end: from + i / 2 + 0.4, text: word, speaker }));
+const span = ({ start, end }) => [start, end];
+
+test('moments noted live are placed on the clock of the show, if they were recorded', () => {
+  const note = (id, start, end) => ({ id, start: (1000 + start) * SECOND, end: (1000 + end) * SECOND, title: id, quote: 'so it goes' });
+  const parts = [{ at: 0, seconds: 40 }, { at: 1, seconds: 30 }, { at: 100, seconds: 50 }];
+  const placed = placeMoments([
+    note('before', -30, -5), note('half before', -20, 5), note('early', -2, 20), note('inside', 10, 30),
+    note('in a hole', 45, 90), note('late', 130, 155), note('after', 151, 170)
+  ], 1000, 150, parts);
+  assert.deepEqual(placed.map(({ id, start, end }) => [id, start, end]), [['early', 0, 20], ['inside', 10, 30], ['late', 130, 150]]);
+  assert.deepEqual(placed[1], { id: 'inside', start: 10, end: 30, title: 'inside', quote: 'so it goes' });
+});
+
+test('a clip never begins or ends inside a word, whoever is talking', () => {
+  const words = [...say('one two three four', 10), { start: 11.3, end: 12.2, text: 'Wow', speaker: 's2' }, ...say('and so on we go', 30), { start: 32.3, end: 33.5, text: 'Yes', speaker: 's2' }]
+    .sort((a, b) => a.start - b.start);
+  // 12.1 is in "Wow", which begins in "three"; 32.2 is in "go", during which "Yes" begins
+  assert.deepEqual(span(fitMoments([{ start: 12.1, end: 32.35 }], words, 60)[0]), [11, 33.5]);
+  assert.deepEqual(span(fitMoments([{ start: 20, end: 40 }], words, 60)[0]), [20, 40], 'a pause is a good place');
+  assert.deepEqual(span(fitMoments([{ start: 5, end: 8 }], [], 60)[0]), [5, 8], 'without words it stays');
+});
+
+test('a short clip grows to whole sentences, and never too long', () => {
+  const words = [
+    ...say('We went out early.', 0), ...say('The sea was flat and the boat was new and very shiny.', 4),
+    ...say('Then it sank.', 11), ...say('Just like that, in the harbour, while my mother was watching.', 14)
+  ];
+  const [{ start, end }] = fitMoments([{ start: 11.6, end: 12.2 }], words, 60);
+  assert.ok(words.some(word => word.start === start) && words.some(word => word.end === end));
+  assert.ok(end - start >= 15 && end - start <= 75);
+  assert.ok([0, 4, 11].includes(start) && [12.4, 19.4].includes(end), `${start} to ${end}`);
+
+  const far = [...say('Then it sank.', 100), ...say('Hello again.', 300)];
+  assert.deepEqual(span(fitMoments([{ start: 100, end: 101 }], far, 400)[0]), [100, 101.4], 'what is far away does not belong to it');
+  const endless = say(Array(400).fill('word').join(' '), 0);
+  const [clip] = fitMoments([{ start: 100.1, end: 104.1 }], endless, 200);
+  assert.deepEqual(span(clip), [100, 104.4], 'a sentence without an end is not taken whole');
+});
+
+test('the running order becomes chapters', () => {
+  const segments = [[-50, 'Before'], [-5, 'Hello'], [11.2, 'Boats'], [70, 'Gone']].map(([at, title]) => ({ id: title, at: (1000 + at) * SECOND, title }));
+  assert.deepEqual(placeChapters(segments, 1000, 60), [{ at: 0, title: 'Hello' }, { at: 11.2, title: 'Boats' }]);
+  const words = say('So let us talk about boats.', 10);
+  assert.deepEqual(placeChapters(segments, 1000, 60, words)[1], { at: 10, title: 'Boats' }, 'captions come a little late');
+});
+
+test('what was noted live waits in the editor', { skip }, async () => {
+  const roomId = randomUUID();
+  const host = randomUUID();
+  addTake(roomId, show, { kind: 'mix', peerId: host });
+  addTake(roomId, show, { peerId: host });
+  const at = seconds => 1e12 + seconds * SECOND;
+  const moment = (id, start, end) => ({ id, start: at(start), end: at(end), title: `Clip ${id}`, quote: 'it sank' });
+  await takes.keepNotes(roomId, { id: 'a', segments: [{ id: 's', at: at(-3), title: 'Hello' }], moments: [moment('m1', 2.6, 4.1), moment('m0', -60, -40)] });
+  await takes.keepNotes(roomId, { id: 'b', segments: [{ id: 't', at: at(5.3), title: 'Boats' }], moments: [moment('m2', 8, 30)] });
+  let go;
+  const heard = new Promise((resolve) => { go = resolve; });
+  const words = [...say('Hello my friends.', 1), ...say('Then it sank.', 2.5), ...say('Now the other boats.', 5)];
+  const station = await openStation({ hear: async () => { await heard; return words; } });
+  const mine = await station.create(roomId, 'host', host);
+  const other = await station.create(randomUUID(), 'host', host); // nothing recorded there
+  assert.equal(other.status, 404);
+
+  await until('the sound is ready', () => station.heard.length > 0);
+  rmSync(path.join(takesDir, roomId), { recursive: true }); // as after a week
+  const early = (await station.call(mine)).body;
+  assert.deepEqual(early.chapters, [{ at: 0, title: 'Hello' }, { at: 5.3, title: 'Boats' }]);
+  assert.deepEqual(early.moments, [{ id: 'm1', start: 2.6, end: 4.1, title: 'Clip m1', quote: 'it sank' }]);
+
+  go();
+  const ready = await station.until(mine, 'ready', 'failed');
+  assert.equal(ready.status, 'ready', ready.message);
+  assert.deepEqual(ready.moments.map(({ id }) => id), ['m1']);
+  near(ready.moments[0].start, 1, 0.1, 'whole sentences from the start');
+  near(ready.moments[0].end, 6.9, 0.1, 'to the end');
+  near(ready.chapters[1].at, 5, 0.1, 'the chapter starts with its sentence');
+
+  await station.stop();
+  const again = await openStation({ dir: station.dir });
+  assert.deepEqual((await again.call(mine)).body.moments, ready.moments, 'after a restart');
+});
+
+test('chapters that a person has set are left alone', { skip }, async () => {
+  for (const chosen of [[], [{ at: 5.3, title: 'My own' }]]) {
+    const roomId = randomUUID();
+    const host = randomUUID();
+    addTake(roomId, show, { kind: 'mix', peerId: host });
+    addTake(roomId, show, { peerId: host });
+    await takes.keepNotes(roomId, { id: 'a', segments: [{ id: 't', at: 1e12 + 5.3 * SECOND, title: 'Boats' }], moments: [] });
+    let go;
+    const heard = new Promise((resolve) => { go = resolve; });
+    const station = await openStation({ hear: async () => { await heard; return say('Now the other boats.', 5); } });
+    const episode = await station.create(roomId, 'host', host);
+    await until('the sound is ready', () => station.heard.length > 0);
+    assert.equal((await station.call(episode, 'PATCH', '', { chapters: chosen })).status, 200);
+    go();
+    assert.deepEqual((await station.until(episode, 'ready', 'failed')).chapters, chosen);
+  }
+});
+
+test('an episode from before there were notes opens as ever', { skip }, async () => {
+  const station = await openStation();
+  const episode = await readyEpisode(station);
+  await station.stop();
+  const file = path.join(station.dir, episode.id, 'episode.json');
+  const { moments, ...old } = JSON.parse(readFileSync(file));
+  assert.deepEqual(moments, []);
+  writeFileSync(file, JSON.stringify(old));
+  const { status, body } = await (await openStation({ dir: station.dir })).call(episode);
+  assert.deepEqual([status, body.status, body.moments, body.chapters], [200, 'ready', [], []]);
+});
+
 test('voices become words with a speaker, on the clock of the show', { skip }, async () => {
   const roomId = randomUUID();
   const host = randomUUID();
@@ -314,6 +433,63 @@ test('voices become words with a speaker, on the clock of the show', { skip }, a
   near(voices.silences[0].start, 4.5, 0.05, 'pause starts');
   near(voices.silences[0].end, 6, 0.05, 'pause ends');
   assert.ok(!readdirSync(path.join(station.dir, id)).some(name => /^(speech|words-|work)/.test(name)), 'nothing is left lying around');
+});
+
+test('an AI voice is on its own track, marked as what it is, and does not make the show longer', { skip }, async () => {
+  const roomId = randomUUID();
+  const host = randomUUID();
+  const ai = `ai-${randomUUID()}`;
+  addTake(roomId, short, { kind: 'mix', peerId: host });
+  addTake(roomId, short, { peerId: host });
+  const wav = (seconds) => readFileSync(makeAudio(`${randomUUID()}.wav`, tones(seconds)));
+  await takes.keepVoice(roomId, { peerId: ai, name: 'Ava', startedAt: 1e12 + 0.5 * SECOND, wav: wav(1) });
+  await takes.keepVoice(roomId, { peerId: ai, name: 'Ava', startedAt: 1e12 + 1.6 * SECOND, wav: wav(2) });
+  const station = await openStation({ hear: () => [{ start: 0.1, end: 0.2, text: 'Hi' }] });
+  const episode = await station.create(roomId, 'host', host);
+  const { speakers, words, duration } = await station.until(episode, 'ready', 'failed');
+  assert.deepEqual(speakers.map(({ name, ai: marked }) => [name, marked]), [['Harry', undefined], ['Ava', true]]);
+  assert.deepEqual(words.map(({ speaker }) => speaker).sort(), ['s1', 's2', 's2']);
+  near(duration, 2, 0.1, 'length');
+});
+
+test('an AI voice whose own track was lost is still named, if it spoke during the show', { skip }, async () => {
+  const roomId = randomUUID();
+  const host = randomUUID();
+  addTake(roomId, short, { kind: 'mix', peerId: host });
+  addTake(roomId, short, { peerId: host });
+  const spoke = (name, from) => ({ peerId: `ai-${name}`, name, start: 1e12 + from * SECOND, end: 1e12 + (from + 1) * SECOND });
+  writeFileSync(path.join(takesDir, roomId, 'voices.json'), JSON.stringify([spoke('Early', -60), spoke('Juno', 0.5), spoke('Late', 60)]));
+  const station = await openStation();
+  const episode = await station.create(roomId, 'host', host);
+  const { speakers } = await station.until(episode, 'ready', 'failed');
+  assert.deepEqual(speakers, [{ id: 's1', name: 'Harry' }, { id: 's2', name: 'Juno', ai: true }]);
+  await station.call(episode, 'PATCH', '', { title: 'Boats', description: 'About boats.' });
+  await station.render(episode);
+  await station.call(episode, 'POST', '/publish', { stationKey: STATION_KEY });
+  assert.equal(station.published(null)[0].description, 'About boats.\n\nJuno is an AI voice.');
+  const { card } = await (await fetch(`${station.base}/episodes/${episode.id}.voices.json`)).json();
+  assert.deepEqual(JSON.parse(card).voices, [{ name: 'Harry', ai: false }, { name: 'Juno', ai: true }]);
+
+  // Without the full show, nobody can hear it
+  const other = randomUUID();
+  addTake(other, short, { peerId: host });
+  writeFileSync(path.join(takesDir, other, 'voices.json'), JSON.stringify([spoke('Juno', 0.5)]));
+  const silent = await station.create(other, 'host', host);
+  assert.deepEqual((await station.until(silent, 'ready', 'failed')).speakers.map(({ name }) => name), ['Harry']);
+});
+
+test('notes are written by the one model of the station, in the background', { skip }, async () => {
+  const requests = [];
+  const mind = { ask: async (request) => { requests.push(request); return { title: 'Boats', description: 'About boats.', chapters: [] }; } };
+  const roomId = randomUUID();
+  addTake(roomId, short);
+  const station = await openStation({ mind, hear: () => [{ start: 0.1, end: 0.2, text: 'Hi' }] });
+  const episode = await station.create(roomId);
+  await station.until(episode, 'ready', 'failed');
+  const before = asked.length;
+  assert.equal((await station.call(episode, 'POST', '/notes')).body.title, 'Boats');
+  assert.deepEqual(requests.map(({ background }) => background), [true]);
+  assert.equal(asked.length, before, 'no other model was asked');
 });
 
 test('the separate voices are mixed in step', { skip }, async () => {
@@ -605,6 +781,7 @@ test('notes are suggested from the text, and nothing is saved', { skip }, async 
   assert.equal((await from('d'))[0], 503, 'the line is full');
   leaves.abort();
   assert.deepEqual(await second, ['left']);
+  await sleep(30); // until the station has noticed, or it would ask the model for someone who has just left
   finish[0]();
   assert.deepEqual(await first, [200, 'Done']);
   await until('the third is next', () => finish.length === 2);
@@ -1131,4 +1308,122 @@ test('publishing needs the station key, and shows only what was published', { sk
   assert.equal((await publish(STATION_KEY, 'DELETE', { id: episode.id, token: 'none' })).status, 200);
   assert.equal((await fetch(publicFile)).status, 404);
   assert.doesNotMatch(await feed(), /<item>/);
+});
+
+/** What a stranger can check with nothing but the two public files. Throws when something is wrong. */
+function checkStatement({ card, key, signature }, mp3) {
+  const publicKey = createPublicKey({ key: Buffer.from(key, 'base64url'), type: 'spki', format: 'der' });
+  assert.ok(verify(null, Buffer.from(card), publicKey, Buffer.from(signature, 'base64url')), 'wrong signature');
+  const statement = JSON.parse(card);
+  assert.equal(createHash('sha256').update(mp3).digest('hex'), statement.sha256, 'another MP3');
+  return statement;
+}
+
+/** A finished show of Harry and these AI voices. */
+async function showWithVoices(station, ...names) {
+  const roomId = randomUUID();
+  const host = randomUUID();
+  addTake(roomId, short, { kind: 'mix', peerId: host });
+  addTake(roomId, short, { peerId: host });
+  names.forEach((name, i) => addTake(roomId, short, { name, role: 'ai', startedAt: 1e12 + 1 + i }));
+  const episode = await station.create(roomId, 'host', host);
+  await station.until(episode, 'ready', 'failed');
+  await station.call(episode, 'PATCH', '', { title: 'Boats', description: 'About boats.' });
+  await station.render(episode);
+  return episode;
+}
+
+test('a published episode says who was an AI voice, signed by the station', { skip }, async () => {
+  const station = await openStation();
+  const episode = await showWithVoices(station, 'Juno');
+  const voicesUrl = `${station.base}/episodes/${episode.id}.voices.json`;
+  const publish = (method = 'POST') => station.call(episode, method, '/publish', { stationKey: STATION_KEY });
+  const mp3 = async () => Buffer.from(await (await fetch(`${station.base}/episodes/${episode.id}.mp3`)).arrayBuffer());
+  const feed = async () => (await fetch(`${station.base}/podcast.xml`)).text();
+  assert.equal((await fetch(voicesUrl)).status, 404, 'not before it is published');
+
+  const { body } = await publish();
+  assert.equal(body.published.voicesUrl, voicesUrl);
+  assert.equal((await station.call(episode)).body.published.voicesUrl, voicesUrl);
+  const response = await fetch(voicesUrl);
+  assert.deepEqual([response.status, response.headers.get('content-type')], [200, 'application/json']);
+  const signed = await response.json();
+  const sound = await mp3();
+  assert.equal(signed.key, identity.publicKey);
+  assert.deepEqual(checkStatement(signed, sound), {
+    version: 1, episode: episode.id, title: 'Boats', station: 'Test FM', publishedAt: body.published.at,
+    sha256: createHash('sha256').update(sound).digest('hex'),
+    voices: [{ name: 'Harry', ai: false }, { name: 'Juno', ai: true }]
+  });
+
+  const changed = Buffer.from(sound);
+  changed[changed.length >> 1] ^= 1;
+  assert.throws(() => checkStatement(signed, changed), /another MP3/);
+  assert.throws(() => checkStatement({ ...signed, card: signed.card.replace('Juno', 'Juna') }, sound), /wrong signature/);
+
+  const xml = await feed();
+  assert.match(xml, /<description>About boats\.\n\nJuno is an AI voice\.<\/description>/);
+  assert.ok(xml.includes(`<atom:link href="${voicesUrl}" rel="describedby" type="application/json"/>`));
+  assert.equal(body.description, 'About boats.', 'the text a person edits stays theirs');
+
+  // Published again, it is about the new MP3
+  await station.call(episode, 'PATCH', '', { title: 'Ships', cuts: [{ start: 0, end: 1 }] });
+  await station.render(episode);
+  assert.equal(checkStatement(await (await fetch(voicesUrl)).json(), await mp3()).title, 'Boats', 'later edits change nothing in public');
+  await publish();
+  const again = checkStatement(await (await fetch(voicesUrl)).json(), await mp3());
+  assert.deepEqual([again.title, again.publishedAt], ['Ships', body.published.at]);
+
+  await station.stop();
+  const later = await openStation({ dir: station.dir });
+  const after = `${later.base}/episodes/${episode.id}`;
+  checkStatement(await (await fetch(`${after}.voices.json`)).json(), Buffer.from(await (await fetch(`${after}.mp3`)).arrayBuffer()));
+  await later.call(episode, 'DELETE', '/publish', { stationKey: STATION_KEY });
+  assert.equal((await fetch(`${after}.voices.json`)).status, 404);
+  assert.equal((await fetch(`${after}.mp3`)).status, 404);
+  assert.doesNotMatch(readFileSync(path.join(station.dir, episode.id, 'episode.json'), 'utf8'), /signature/);
+});
+
+test('listeners read about each AI voice once, and about people nothing', { skip }, async () => {
+  const station = await openStation();
+  const about = async (...names) => {
+    const episode = await showWithVoices(station, ...names);
+    await station.call(episode, 'POST', '/publish', { stationKey: STATION_KEY });
+    return station.published(null).find(({ id }) => id === episode.id).description;
+  };
+  assert.equal(await about(), 'About boats.');
+  assert.equal(await about('Juno', 'Ava', 'Juno'), 'About boats.\n\nJuno and Ava are AI voices.');
+  assert.equal(await about('Juno', 'Ava', 'Max'), 'About boats.\n\nJuno, Ava and Max are AI voices.');
+});
+
+test('an episode published before there were statements stays as it was', { skip }, async () => {
+  const station = await openStation();
+  const episode = await showWithVoices(station);
+  await station.call(episode, 'POST', '/publish', { stationKey: STATION_KEY });
+  await station.stop();
+  const file = path.join(station.dir, episode.id, 'episode.json');
+  const record = JSON.parse(readFileSync(file));
+  delete record.published.voices;
+  writeFileSync(file, JSON.stringify(record));
+
+  const later = await openStation({ dir: station.dir });
+  assert.equal((await later.call(episode)).body.published.voicesUrl, null);
+  assert.equal((await fetch(`${later.base}/episodes/${episode.id}.voices.json`)).status, 404);
+  assert.equal((await fetch(`${later.base}/episodes/${episode.id}.mp3`)).status, 200);
+  const xml = await (await fetch(`${later.base}/podcast.xml`)).text();
+  assert.match(xml, /<description>About boats\.<\/description>/);
+  assert.doesNotMatch(xml, /describedby/);
+});
+
+test('publishing and editing at the same moment leaves nothing half done', { skip }, async () => {
+  const station = await openStation();
+  const episode = await showWithVoices(station);
+  // The answer to one of them comes first; whichever it is, public and statement fit together
+  const [published, edited] = await Promise.all([
+    station.call(episode, 'POST', '/publish', { stationKey: STATION_KEY }),
+    station.call(episode, 'PATCH', '', { title: 'Other' })
+  ]);
+  assert.equal(edited.status, 200);
+  assert.ok([200, 409].includes(published.status));
+  assert.equal((await fetch(`${station.base}/episodes/${episode.id}.mp3`)).status, published.status === 200 ? 200 : 404);
 });

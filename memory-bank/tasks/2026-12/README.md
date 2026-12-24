@@ -2,6 +2,13 @@
 
 ## Tasks Completed
 
+### 2026-12-23: The Table
+- The studio as a room, an AI voice, a producer that listens, direction by voice,
+  listener questions, translated captions, tall clips, signed voice record
+- Proved with five rehearsals with real models and synthetic people
+- Pattern: AI is optional everywhere; without a model the rest works the same
+- See: [231226_the_table.md](./231226_the_table.md)
+
 ### 2026-12-23: The whole vision
 - One click to broadcast, green room, five-person mix-minus, AI crew, local
   recordings, text-based episode editor, podcast feed, station address, friends
@@ -14,4 +21,4 @@
 
 ## Next
 1. A real call with two or three people on different networks
-2. Set `JWT_SECRET` and `TRUST_PROXY` before the next production deploy
+2. Before the next production deploy, see `activeContext.md#Before the next deploy`

@@ -3,6 +3,30 @@
 Why things are the way they are, newest first. Decisions before December 2026 are in
 `activeContext.md#Recent Decisions` and the task documents.
 
+### 2026-12-23: An AI voice is a participant, and always marked
+**Status**: Approved
+**Context**: An AI guest must be heard, recorded, muted and captioned like anybody else, and nobody may mistake it for a person.
+**Decision**: It takes a seat with its own role, `ai`, which only the server gives (`server/lib/table-voice.js`). The server sends its speech as sound clips to every browser. Name, captions, clips and episode carry the mark.
+**Alternatives**: A hidden browser tab as a guest; mixing it into the host's microphone.
+**Consequences**: Mute and recording work unchanged. A synthetic voice that comes in through a microphone still counts as a person.
+**References**: `tasks/2026-12/231226_the_table.md`
+
+### 2026-12-23: Paid AI only for the station's own show
+**Status**: Approved
+**Context**: Anyone who can reach a station can start a show, so strangers could spend the owner's money.
+**Decision**: With `LLM_API_KEY` or `TTS_API_KEY` set, the AI voice and the producer work only in the show on the station's own address (`mayUse` in `server/lib/websocket-server.js`).
+**Alternatives**: Only limit how often people may ask.
+**Consequences**: The owner must claim the address with the station key first. "Suggest title, summary and chapters" in the editor is not restricted yet.
+**References**: `tasks/2026-12/231226_the_table.md`
+
+### 2026-12-23: Seats are heard only in the studio
+**Status**: Approved
+**Context**: Voices from different places are easier to tell apart, but podcasts are often heard through one earbud.
+**Decision**: Only the monitor is placed left to right (`web/js/audio-graph.js`, `web/js/seating.js`). The show and the recordings stay centred.
+**Alternatives**: Stereo for listeners too.
+**Consequences**: What the host hears differs from what goes out, on purpose.
+**References**: `tasks/2026-12/231226_the_table.md`
+
 ### 2026-12-23: Each listener builds their own mix-minus
 **Status**: Approved
 **Context**: The host built one mix per person by phase inversion and sent it back as a second track. When that track got lost, someone heard silence for a whole show (issue #16).

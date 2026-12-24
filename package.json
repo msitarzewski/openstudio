@@ -7,7 +7,7 @@
     "start": "node server/server.js",
     "dev": "node --watch server/server.js",
     "test": "node server/test-signaling.js && node server/test-rooms.js",
-    "test:unit": "node --test tests/test-crew.mjs tests/test-studio-api.mjs tests/test-live-relay.mjs tests/test-show.mjs tests/test-takes.mjs tests/test-podcast.mjs tests/test-episodes.mjs tests/test-station.mjs tests/test-network.mjs tests/test-live-captions.mjs",
+    "test:unit": "node --test tests/test-crew.mjs tests/test-studio-api.mjs tests/test-live-relay.mjs tests/test-show.mjs tests/test-takes.mjs tests/test-podcast.mjs tests/test-episodes.mjs tests/test-station.mjs tests/test-network.mjs tests/test-live-captions.mjs tests/test-table-voice.mjs tests/test-producer.mjs tests/test-table.mjs tests/test-direction.mjs tests/test-questions.mjs tests/test-clip.mjs",
     "test:studio": "node --test tests/test-studio.mjs",
     "lab": "node tests/lab/serve.mjs",
     "test:setup-ai": "bash tests/test-setup-ai.sh",

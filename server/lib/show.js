@@ -33,12 +33,15 @@ const fail = (ws, code, message) => send(ws, { type: 'error', code, message });
  * @param {import('./live-relay.js').LiveRelay} deps.relay - built-in listener stream
  * @param {import('./icecast-proxy.js').IcecastProxy|null} deps.icecast - optional second output
  * @param {object} deps.studioApi - from studio-api.js
+ * @param {object} deps.tableVoice - from table-voice.js
+ * @param {import('./producer.js').Producer} deps.producer - takes notes while a show is on air
+ * @param {object} deps.questions - from questions.js
  * @param {() => object|null} deps.station - from station.js, once the server has made it
  * @param {(room: object, peerId: string, connection: object, role: string, name: string) => void} deps.admit
  *   Puts a waiting guest into the room and tells everyone.
  * @param {(peerId: string) => void} deps.dropPeer - Removes a participant and tells everyone.
  */
-export function createShow({ roomManager, relay, icecast, studioApi, station, admit, dropPeer }) {
+export function createShow({ roomManager, relay, icecast, studioApi, tableVoice, producer, questions, station, admit, dropPeer }) {
   const listenerTimers = new Map(); // roomId -> timeout
 
   /** What everyone should currently believe about the broadcast. */
@@ -83,6 +86,7 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
     room.broadcaster = null;
     room.wasLive = false;
     relay.stop(room.roomId);
+    producer.stop(room.roomId);
     room.broadcast(onAirMessage(room.roomId));
   }
 
@@ -114,6 +118,10 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
         fail(ws, 'not-allowed', 'The host cannot be removed.');
         return;
       }
+      if (target.role === 'ai') {
+        tableVoice.unseat(room);
+        return;
+      }
       room.removed.add(targetId);
       revokeAccess(room.roomId, targetId, target.role);
       send(target.connection, { type: 'removed' });
@@ -139,6 +147,7 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
       room.broadcaster = peerId;
       room.wasLive = false;
       relay.start(room.roomId, { mimeType });
+      producer.start(room.roomId);
       room.broadcast(onAirMessage(room.roomId));
 
       // Icecast is an extra output. Trouble there must not take the show off air.
@@ -184,8 +193,7 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
 
     'crew-snapshot'(ws, { snapshot }, peerId) {
       const room = peerId && roomManager.getRoomForPeer(peerId);
-      // Only the person whose browser holds the on-air mix reports for the room.
-      if (!room || room.getRole(peerId) !== 'host') return;
+      if (!room || room.getReporter() !== peerId) return;
       if (snapshot && typeof snapshot === 'object') studioApi.publish(room.roomId, snapshot);
     },
 
@@ -193,6 +201,20 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
     'crew-cue-result'(ws, { id, result }, peerId) {
       const room = producerRoom(ws, peerId);
       if (room) studioApi.cueResult(room.roomId, { id, result });
+    },
+
+    /** A thread or question in the notes was dealt with, or is not wanted. */
+    'producer-done'(ws, { id }, peerId) {
+      const room = producerRoom(ws, peerId);
+      if (room) producer.done(room.roomId, id);
+    },
+
+    /** A listener's question was answered, or is not wanted. */
+    'question-done'(ws, { id }, peerId) {
+      const room = producerRoom(ws, peerId);
+      if (!room) return;
+      questions.done(room.roomId, id);
+      room.sendToProducers({ type: 'questions', questions: questions.waiting(room.roomId) });
     },
 
     /** Put this show on the station's own address, where the regular audience is. */
@@ -206,6 +228,30 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
         return;
       }
       room.sendToProducers({ type: 'station-claimed' });
+      producer.refresh();
+    },
+
+    /** An AI voice sits down. One per room, always marked as what it is. */
+    async 'seat-voice'(ws, message, peerId) {
+      const room = producerRoom(ws, peerId);
+      const problem = room && await tableVoice.seat(room, message, ws._ip);
+      if (problem) fail(ws, 'voice', problem);
+    },
+
+    'unseat-voice'(ws, message, peerId) {
+      const room = producerRoom(ws, peerId);
+      if (room) tableVoice.unseat(room);
+    },
+
+    'ask-voice'(ws, { text }, peerId) {
+      const room = producerRoom(ws, peerId);
+      const problem = room && tableVoice.ask(room, { asked: room.getParticipant(peerId).name || null, text });
+      if (problem) fail(ws, 'voice', problem);
+    },
+
+    'hush-voice'(ws, message, peerId) {
+      const room = producerRoom(ws, peerId);
+      if (room) tableVoice.hush(room);
     },
 
     'request-crew-token'(ws, message, peerId) {
@@ -229,6 +275,9 @@ export function createShow({ roomManager, relay, icecast, studioApi, station, ad
       listenerTimers.delete(roomId);
       relay.stop(roomId);
       studioApi.closeRoom(roomId);
+      tableVoice.roomClosed(roomId);
+      producer.stop(roomId);
+      questions.endRoom(roomId);
       station()?.release(roomId);
     }
   };

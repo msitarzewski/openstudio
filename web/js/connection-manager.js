@@ -110,7 +110,8 @@ export class ConnectionManager extends EventTarget {
 
       // Connect to all existing participants
       participants.forEach(participant => {
-        if (participant.peerId !== this.peerId) {
+        // An AI voice has no connection: the station sends us its sentences
+        if (participant.peerId !== this.peerId && participant.role !== 'ai') {
           this.initiateConnection(participant.peerId);
         }
       });
@@ -118,7 +119,8 @@ export class ConnectionManager extends EventTarget {
 
     // When a new peer joins the room
     this.signalingClient.addEventListener('peer-joined', (event) => {
-      const { peerId: remotePeerId } = event.detail;
+      const { peerId: remotePeerId, role } = event.detail;
+      if (role === 'ai') return;
       console.log(`[ConnectionManager] Peer joined:`, remotePeerId);
 
       // Whoever arrives calls everyone already here, so the two sides never

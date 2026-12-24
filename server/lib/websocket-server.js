@@ -11,9 +11,15 @@ import { muteState } from './room.js';
 import { IcecastProxy } from './icecast-proxy.js';
 import { generateRoomToken, generateInviteToken, verifyToken } from './auth.js';
 import { LiveRelay } from './live-relay.js';
+import { readDirection } from './direction.js';
 import { LiveCaptions } from './live-captions.js';
+import { createMind } from './mind.js';
+import { Producer } from './producer.js';
+import { createQuestions } from './questions.js';
 import { createStudioApi, visitor } from './studio-api.js';
 import { cleanName, createShow } from './show.js';
+import { createSpeech } from './speech.js';
+import { createTableVoice, freeName } from './table-voice.js';
 
 // Global peer registry
 const peerRegistry = new PeerRegistry();
@@ -35,8 +41,21 @@ const icecast = process.env.ICECAST_ENABLED === '1' ? new IcecastProxy({
 export const captions = new LiveCaptions({
   relay,
   clientIp: getClientIp,
-  isPriority: (roomId) => station?.isOnStation(roomId) ?? false
+  isPriority: (roomId) => isPriority(roomId),
+  namesIn: (roomId) => roomManager.getRoom(roomId)?.getParticipants().map(({ name }) => name).filter(Boolean) ?? [],
+  aiIn: (...args) => tableVoice.aiIn(...args)
 });
+
+const isPriority = (roomId) => station?.isOnStation(roomId) ?? false;
+
+/** With a key, every answer costs the owner of the station money. Anyone can start a show, so then only their own may ask. */
+const mayUse = (roomId) => !(process.env.LLM_API_KEY || process.env.TTS_API_KEY) || isPriority(roomId);
+
+/** What somebody is called at the table, for their recordings. */
+export const nameIn = (roomId, peerId) => roomManager.getRoom(roomId)?.getParticipant(peerId)?.name;
+
+// One for the whole station, so that background work can step aside for an answer on air
+export const mind = createMind();
 
 export const studioApi = createStudioApi({
   captions,
@@ -44,6 +63,58 @@ export const studioApi = createStudioApi({
   getRoom: (roomId) => roomManager.getRoom(roomId),
   verifyToken,
   onCue: (roomId, cue) => roomManager.getRoom(roomId)?.sendToProducers({ type: 'crew-cue', cue })
+});
+
+let takes = null;
+
+/** Called once from server.js, which knows where recordings are kept. */
+export function setTakes(value) {
+  takes = value;
+}
+
+export const tableVoice = createTableVoice({
+  getRoom: (roomId) => roomManager.getRoom(roomId),
+  captions,
+  mind,
+  speech: createSpeech(),
+  verifyToken,
+  keepTake: async (roomId, take) => takes?.keepVoice(roomId, take),
+  isPriority,
+  mayUse
+});
+
+export const producer = new Producer({
+  captions,
+  mind,
+  send: (roomId, message) => roomManager.getRoom(roomId)?.sendToProducers(message),
+  keep: async (roomId, notes) => takes?.keepNotes(roomId, notes) ?? false,
+  isPriority,
+  mayUse
+});
+
+/** Listeners of a show can ask its hosts something. */
+export const questions = createQuestions({
+  isLive: (roomId) => Boolean(relay.info(roomId)?.live),
+  clientIp: getClientIp,
+  onQuestion: tellQuestions
+});
+
+function tellQuestions(roomId) {
+  roomManager.getRoom(roomId)?.sendToProducers({ type: 'questions', questions: questions.waiting(roomId) });
+}
+
+// "Studio, bring Micah in": the browser of whoever said it does it, with the rights they have
+captions.on('caption', ({ roomId, caption }) => {
+  const room = roomManager.getRoom(roomId);
+  const speaker = caption.speakerId && room?.getParticipant(caption.speakerId);
+  if (!speaker?.connection || !['host', 'ops'].includes(speaker.role)) return;
+  const direction = readDirection(caption.text, {
+    people: room.getParticipants().filter(({ peerId }) => peerId !== caption.speakerId),
+    waiting: room.getWaiting()
+  });
+  if (direction && speaker.connection.readyState === 1) {
+    speaker.connection.send(JSON.stringify({ type: 'direction', ...direction }));
+  }
 });
 
 let station = null;
@@ -58,6 +129,9 @@ const show = createShow({
   relay,
   icecast,
   studioApi,
+  tableVoice,
+  producer,
+  questions,
   station: () => station,
   admit: (room, peerId, ws, role, name) => enterRoom(ws, peerId, room.roomId, role, { name }),
   dropPeer: (peerId) => leaveRoom(peerId)
@@ -483,7 +557,9 @@ function ownsPeerId(token, peerId, roomId = null) {
 
 /** Put someone in a room and tell everyone already there. */
 function enterRoom(ws, peerId, roomId, role, options) {
-  const result = roomManager.createOrJoinRoom(roomId, peerId, ws, role, options);
+  const room = roomManager.getRoom(roomId);
+  const name = room ? freeName(room, options.name) : options.name;
+  const result = roomManager.createOrJoinRoom(roomId, peerId, ws, role, { ...options, name });
   if (!result.success) {
     ws.send(JSON.stringify({ type: 'error', message: result.error }));
     return;
@@ -491,7 +567,7 @@ function enterRoom(ws, peerId, roomId, role, options) {
   ws._waitingIn = null;
   sendRoomState(ws, result.room, peerId, role, result.created ? 'room-created' : 'room-joined');
   if (!result.created) {
-    result.room.broadcast({ type: 'peer-joined', peerId, role, name: options.name || '' }, peerId);
+    result.room.broadcast({ type: 'peer-joined', peerId, role, name: name || '' }, peerId);
   }
 }
 
@@ -512,6 +588,11 @@ function sendRoomState(ws, room, peerId, role, type, extra = {}) {
     ice: iceConfig,
     ...extra
   }));
+  for (const message of tableVoice.catchUp(room)) ws.send(JSON.stringify(message));
+  if (isProducer) {
+    ws.send(JSON.stringify(producer.message(room.roomId)));
+    ws.send(JSON.stringify({ type: 'questions', questions: questions.waiting(room.roomId) }));
+  }
 }
 
 /**
@@ -639,6 +720,7 @@ function handleMuteMessage(ws, message, peerId) {
       return;
     }
     target.mutedByHost = muted;
+    if (muted && target.role === 'ai') tableVoice.hush(room);
   }
 
   // Someone who muted themselves stays muted when the host lets them speak, and

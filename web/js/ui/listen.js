@@ -385,6 +385,7 @@ function renderStatus() {
   } else {
     renderCaptions();
   }
+  askForm.hidden = !(activeRoomId && mode === 'live');
 
   // Helpful quiet note when off air & not pressing play yet
   if (!wantPlaying && hasLoadedOnce && mode === 'off' && isStationMode && upcoming.length > 0) {
@@ -417,6 +418,100 @@ function renderStatus() {
   }
 }
 
+// === CAPTIONS IN YOUR LANGUAGE ===
+// The browser translates on this device. Browsers that cannot do it do not show the choice.
+
+const LANGUAGES = ['en', 'es', 'fr', 'de', 'it', 'pt', 'nl', 'pl', 'uk', 'tr', 'ar', 'hi', 'ja', 'ko', 'zh'];
+const languageSelect = document.getElementById('cc-language');
+let language = '';             // '' shows what was said, as it was said
+let translator = null;
+let pair = '';                 // which languages it is for
+let spoken = null;             // what they speak on this show, once somebody has
+
+if ('Translator' in self && languageSelect) {
+  const say = (code) => {
+    const name = new Intl.DisplayNames([code], { type: 'language' }).of(code);
+    return name[0].toLocaleUpperCase(code) + name.slice(1);
+  };
+  languageSelect.append(new Option('As spoken', ''), ...LANGUAGES.map((code) => new Option(say(code), code)));
+  languageSelect.addEventListener('change', () => {
+    language = languageSelect.value;
+    for (const line of captionLines) delete line.translated;
+    renderCaptions();
+    if (!language) return;
+    // At once, because only a click allows a download
+    if (captionLines.length) captionLines.forEach(translate);
+    else translatorBetween(spoken || 'en', language).catch((error) => cannotTranslate(language, error));
+  });
+}
+
+/** Which language is being spoken? The same answer is good for the whole visit. */
+async function spokenLanguage(text) {
+  if (!('LanguageDetector' in self)) return 'en';
+  const detector = await self.LanguageDetector.create();
+  const [best] = await detector.detect(text);
+  return best && best.confidence > 0.6 ? best.detectedLanguage : 'en';
+}
+
+function translatorBetween(from, to) {
+  if (pair !== `${from} ${to}`) {
+    pair = `${from} ${to}`;
+    translator = from === to ? Promise.resolve(null) : self.Translator.create({ sourceLanguage: from, targetLanguage: to });
+  }
+  return translator;
+}
+
+async function translate(entry) {
+  const wanted = language;
+  try {
+    spoken ??= (await spokenLanguage(entry.text)).split('-')[0];
+    const ready = await translatorBetween(spoken, wanted);
+    const translated = ready ? await ready.translate(entry.text) : '';
+    if (language !== wanted) return;
+    entry.translated = translated;
+    renderCaptions();
+  } catch (error) {
+    cannotTranslate(wanted, error);
+  }
+}
+
+function cannotTranslate(wanted, error) {
+  if (language !== wanted) return;
+  console.warn('Captions could not be translated:', error);
+  language = '';
+  pair = '';
+  languageSelect.value = '';
+  noteEl.textContent = 'This browser cannot translate into that language right now.';
+}
+
+// === ASK THE HOSTS ===
+
+const askForm = document.getElementById('ask-form');
+const askText = document.getElementById('ask-text');
+const askNote = document.getElementById('ask-note');
+
+askForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const send = askForm.querySelector('button');
+  send.disabled = true;
+  askNote.textContent = '';
+  try {
+    const response = await fetch(`/api/live/${encodeURIComponent(activeRoomId)}/questions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: askText.value, name: document.getElementById('ask-name').value }),
+    });
+    const { error } = await response.json();
+    if (!response.ok) throw new Error(error);
+    askText.value = '';
+    askNote.textContent = 'Sent. The hosts can see it now.';
+  } catch (error) {
+    askNote.textContent = error instanceof TypeError ? 'You seem to be offline. Try again in a moment.' : error.message;
+  } finally {
+    send.disabled = false;
+  }
+});
+
 // === LIVE CAPTIONS (EVENT SOURCE) ===
 
 function renderCaptions() {
@@ -425,6 +520,7 @@ function renderCaptions() {
   ccBtn.setAttribute('aria-pressed', String(captionsEnabled));
   ccBtn.setAttribute('aria-label', captionsEnabled ? 'Turn off live captions' : 'Turn on live captions');
   captionsBox.hidden = !captionsEnabled || !canShowCC;
+  if (languageSelect) languageSelect.hidden = captionsBox.hidden || !languageSelect.length;
   if (!captionsEnabled || !canShowCC) return;
 
   while (captionsLinesEl.firstChild) {
@@ -451,11 +547,12 @@ function renderCaptions() {
     line.className = 'listen-caption-line';
     if (item.speaker) {
       const spk = document.createElement('span');
-      spk.className = 'listen-caption-speaker';
-      spk.textContent = `${item.speaker}:`;
+      spk.className = item.ai ? 'listen-caption-speaker is-ai' : 'listen-caption-speaker';
+      spk.textContent = item.ai ? `${item.speaker} (AI):` : `${item.speaker}:`;
       line.appendChild(spk);
     }
-    line.appendChild(document.createTextNode(item.text));
+    line.appendChild(document.createTextNode(item.translated || item.text));
+    if (item.translated) line.lang = language;
     captionsLinesEl.appendChild(line);
   }
 }
@@ -507,6 +604,7 @@ function syncCaptionsStream() {
         id: data.id ?? `${data.start}-${Date.now()}`,
         speaker: typeof data.speaker === 'string' ? data.speaker.trim() : '',
         text,
+        ai: data.ai === true,
       };
       const existingIdx = captionLines.findIndex((c) => c.id === entry.id);
       if (existingIdx !== -1) {
@@ -515,6 +613,7 @@ function syncCaptionsStream() {
         captionLines = [...captionLines, entry].slice(-2);
       }
       renderCaptions();
+      if (language) translate(entry);
     } catch {
       // Ignore malformed caption payload
     }

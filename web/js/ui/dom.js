@@ -41,6 +41,22 @@ export function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
+/**
+ * Draw part of the page again without losing the place of someone who uses a
+ * keyboard: on the same button, else the one that took its place, else `fallback`.
+ */
+export function redraw(box, draw, fallback) {
+  const controls = () => [...box.querySelectorAll('button, summary')];
+  const here = document.activeElement;
+  const at = controls().indexOf(here);
+  const label = at >= 0 && here.getAttribute('aria-label');
+  draw();
+  if (at < 0) return;
+  const now = controls();
+  const next = now.find((control) => label && control.getAttribute('aria-label') === label) || now[Math.min(at, now.length - 1)];
+  (next && !box.hidden ? next : fallback)?.focus();
+}
+
 export function createBrand({ showTagline = true } = {}) {
   const wordmark = el('span', { className: 'brand-wordmark' }, [
     'OPEN',
@@ -108,6 +124,8 @@ export function roleWords(role) {
       return 'Co-host';
     case 'guest':
       return 'Guest';
+    case 'ai':
+      return 'AI voice';
     default:
       return '';
   }
@@ -164,6 +182,7 @@ const ICON_PATHS = {
     ['path', { d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z' }],
     ['path', { d: 'M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z' }],
   ],
+  check: [['path', { d: 'M20 6 9 17l-5-5' }]],
   close: [
     ['line', { x1: '18', y1: '6', x2: '6', y2: '18' }],
     ['line', { x1: '6', y1: '6', x2: '18', y2: '18' }],

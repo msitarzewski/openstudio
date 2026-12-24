@@ -81,7 +81,7 @@ function fakeWhisper(answer = () => 'Hello there everyone.') {
     isReady: async () => fake.ready,
     async transcribeWords(file, options) {
       const size = fs.statSync(file).size;
-      const call = { file, language: options.language, seconds: (size - 44) / 2 / RATE };
+      const call = { file, language: options.language, names: options.names, seconds: (size - 44) / 2 / RATE };
       fake.calls.push(call);
       fake.running += 1;
       fake.most = Math.max(fake.most, fake.running);
@@ -272,6 +272,55 @@ test('a malformed broadcast is retried without a rush, and a good one recovers',
   await until(() => heard.length === 1, 'a caption');
 });
 
+test('whisper knows who is at the table, and its hint is never a caption', needsFfmpeg, async (t) => {
+  const names = ['Juno', 'Delia', 'Micah'];
+  const asked = fakeWhisper((call, options, count) => (count === 1 ? whisper.namesHint(names) : 'Juno, why a ship?'));
+  const { captions, heard, broadcast } = setup(t, asked, { namesIn: (roomId) => (roomId === ROOM ? names : []) });
+  const push = broadcast(webm(sound([[0.5, 0], [1.5, 0.2], [1.5, 0], [1.5, 0.2], [1.5, 0]])));
+  captions.watch(ROOM);
+  await until(() => captions.decoders.size === 1, 'the decoder');
+  push();
+  await until(() => heard.length, 'the caption');
+  assert.deepEqual(asked.calls[0].names, names);
+  assert.deepEqual(heard.map(({ text }) => text), ['Juno, why a ship?']);
+});
+
+test('the hint is never a caption, also with the same name twice, one name, or many', needsFfmpeg, async (t) => {
+  for (const names of [['Sam', 'Sam', 'Juno'], ['Juno'], Array.from({ length: 25 }, (_, i) => `Guest${i}`)]) {
+    const asked = fakeWhisper((call, options, count) => (count === 1 ? whisper.namesHint(names) : 'Hello there everyone.'));
+    const { captions, heard, broadcast } = setup(t, asked, { namesIn: () => names });
+    const push = broadcast(webm(sound([[0.5, 0], [1.5, 0.2], [1.5, 0], [1.5, 0.2], [1.5, 0]])));
+    captions.watch(ROOM);
+    await until(() => captions.decoders.size === 1, 'the decoder');
+    push();
+    await until(() => heard.length, 'the caption');
+    assert.deepEqual(heard.map(({ text }) => text), ['Hello there everyone.']);
+  }
+});
+
+test('what the AI said is marked, whatever the browser of the host reports', needsFfmpeg, async (t) => {
+  const juno = { peerId: 'ai-1', name: 'Juno' };
+  for (const reported of [null, 'Harry']) {
+    const asked = [];
+    const aiIn = (roomId, time, known) => { asked.push({ roomId, ...time, known }); return juno; };
+    const { captions, heard, broadcast } = setup(t, fakeWhisper(), { aiIn });
+    const push = broadcast(webm(sound([[0.5, 0], [1.5, 0.2], [1.5, 0]])));
+    const listener = { text: '', writableLength: 0, writeHead() {}, on() {}, end() {}, destroy() {}, write(text) { this.text += text; } };
+    captions.handle({ method: 'GET', url: `/api/live/${ROOM}/captions`, headers: {}, socket: { remoteAddress: '1' } }, listener);
+    await until(() => captions.decoders.size === 1, 'the decoder');
+    if (reported) {
+      const people = [{ peerId: 'h', name: reported, level: 0.2, muted: false }];
+      for (let at = Date.now() - 4000; at < Date.now() + 4000; at += 200) captions.rooms.get(ROOM).heard.push({ at, people });
+    }
+    push();
+    await until(() => heard.length, 'the caption');
+    assert.deepEqual([heard[0].speaker, heard[0].speakerId], ['Juno', 'ai-1']);
+    const told = JSON.parse(/event: caption\ndata: (.*)/.exec(listener.text)[1]);
+    assert.deepEqual([told.speaker, told.ai], ['Juno', true]);
+    assert.deepEqual(asked.at(-1), { roomId: ROOM, start: heard[0].start, end: heard[0].end, known: Boolean(reported) });
+  }
+});
+
 test('one whisper at a time for all rooms, and rooms take turns', needsFfmpeg, async (t) => {
   const fake = fakeWhisper(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); return 'Hello there everyone.'; });
   const { captions, heard, broadcast } = setup(t, fake);
@@ -408,10 +457,12 @@ test('one address cannot take every place for captions', async (t) => {
   relay.start(ROOM, { mimeType: WEBM });
   const server = http.createServer((req, res) => captions.handle(req, res));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(() => { server.closeAllConnections(); server.close(); kept.length = 0; });
+  const kept = [];
   const open = async () => {
     const stop = new AbortController();
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api/live/${ROOM}/captions`, { signal: stop.signal });
+    kept.push(res); // a response that nobody holds is closed when memory is tidied
     return { status: res.status, close: () => stop.abort() };
   };
   const first = await open();

@@ -14,7 +14,8 @@
  *   All times are epoch milliseconds. null always means "not known".
  *   snapshot       null until the host's browser has reported, then about once a second:
  *     now, onAirSince (null when off air), recording
- *     people[]     { peerId, name, role: 'host'|'ops'|'guest', isSelf, muted, gain, link, level, peak }
+ *     people[]     { peerId, name, role: 'host'|'ops'|'guest'|'ai', isSelf, muted, gain, link, level, peak }
+ *                    'ai'    an AI voice at the table, not a person. Its peerId starts with 'ai-'
  *                    isSelf  this is the host whose browser reports
  *                    gain    their fader in percent, 0 to 200; 100 changes nothing
  *                    link    'connecting' | 'good' | 'poor' | 'lost'
@@ -134,7 +135,7 @@ export function visitor(address) {
 const PREFIX = '/api/crew/';
 const ROUTES = { state: 'GET', events: 'GET', cues: 'POST' };
 const SEVERITIES = ['info', 'warn', 'urgent'];
-const ROLES = ['host', 'ops', 'guest'];
+const ROLES = ['host', 'ops', 'guest', 'ai'];
 const LINKS = ['connecting', 'good', 'poor', 'lost'];
 const BUILT_IN_CREW = ['producer', 'engineer', 'screener'];
 const KIND_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;

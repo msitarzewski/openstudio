@@ -23,6 +23,7 @@ import {
   restoreCutAt,
   roundTime,
 } from './editor-model.js';
+import { createClipDialog } from './clip.js';
 import { createEditorPlayer } from './editor-player.js';
 import { createWaveformView } from './editor-waveform.js';
 import { createTranscriptView } from './editor-transcript.js';
@@ -469,8 +470,42 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     onCutRange: (start, end) => applyCutRange(start, end),
     onRestoreAt: (t) => applyRestoreAt(t),
     onAddChapter: (at) => addChapterAt(at, { focusNew: true }),
+    onMakeClip: (passage) => openClip(passage),
     announce,
   });
+
+  const clipDialog = createClipDialog({
+    getEpisode: () => ({ ...episode, cuts: draft.cuts }),
+    audioUrl: () => api.audioUrl(episodeId, token),
+    announce,
+  });
+  document.body.appendChild(clipDialog.element);
+
+  function openClip({ start, end, title }) {
+    player.pause();
+    clipDialog.open({ start, end, title: title || draft.title || '' });
+  }
+
+  // What the producer thought worth a clip while the show was on
+  const momentsList = el('ul', { className: 'moments-list' });
+  const momentsPanel = el('section', { className: 'inspector-section', 'aria-labelledby': 'moments-heading', hidden: true }, [
+    el('h2', { className: 'inspector-heading', id: 'moments-heading', text: 'Worth a clip' }),
+    momentsList,
+  ]);
+
+  function renderMoments() {
+    const moments = episode?.moments || [];
+    momentsPanel.hidden = !moments.length;
+    clear(momentsList);
+    momentsList.append(...moments.map((moment) => el('li', {}, [
+      el('div', {}, [
+        el('p', { className: 'moment-title', text: moment.title }),
+        el('p', { className: 'invite-section-desc', text: `${formatTimecode(moment.start)}, ${formatShortSeconds(moment.end - moment.start)}` }),
+      ]),
+      el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: 'Listen', 'aria-label': `Listen to ${moment.title}`, onclick: () => player.playFrom(moment.start) }),
+      el('button', { type: 'button', className: 'btn btn-sm', text: 'Make video', 'aria-label': `Make a video of ${moment.title}`, onclick: () => openClip(moment) }),
+    ])));
+  }
 
   const player = createEditorPlayer({
     onTime: (t) => {
@@ -780,6 +815,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       ]),
       retentionNoticeEl,
     ]),
+    momentsPanel,
     el('section', { className: 'inspector-section' }, [
       el('div', { className: 'inspector-heading-row' }, [
         el('h2', { className: 'inspector-heading', text: 'Chapters' }),
@@ -905,12 +941,18 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     onclick: () => handleUnpublishClick(),
   });
 
+  const voicesLink = el('a', { target: '_blank', rel: 'noopener', text: 'See the signed record' });
+  const voicesNote = el('p', { className: 'invite-section-desc', hidden: true }, [
+    'Your station signed a record of which voices were the studio\u2019s AI. ', voicesLink,
+  ]);
+
   const publishedBox = el('div', { className: 'published-box', hidden: true }, [
     el('p', {
       className: 'invite-section-desc',
       text: 'Published! Share this RSS feed link with Apple Podcasts, Pocket Casts, or any podcast app.',
     }),
     el('div', { className: 'invite-link-row' }, [feedInput, feedCopyBtn]),
+    voicesNote,
     el('div', { className: 'published-actions' }, [unpublishBtn]),
   ]);
 
@@ -1530,6 +1572,9 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       publishActionBtn.hidden = isPublished;
       stationKeyWrap.hidden = isPublished || Boolean(loadStationKey());
       if (isPublished) {
+        const { voicesUrl } = episode.published;
+        voicesNote.hidden = !voicesUrl;
+        if (voicesUrl) voicesLink.href = voicesUrl;
         const rawFeed = episode.feedUrl || '/podcast.xml';
         try {
           feedInput.value = new URL(rawFeed, location.origin).href;
@@ -1787,6 +1832,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
 
     showShell('editor');
     player.setSource(api.audioUrl(episodeId, token), episode.duration);
+    renderMoments();
     renderEditor();
     if (finishDialog.open) renderFinishDialog();
 
@@ -1833,7 +1879,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
 
   // === KEYBOARD SHORTCUTS ===
   const onKeyDown = (e) => {
-    if (finishDialog.open || deleteDialog.open) return;
+    if (finishDialog.open || deleteDialog.open || clipDialog.element.open) return;
 
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.altKey) {
@@ -1949,6 +1995,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       waveformView.destroy();
       transcriptView.destroy();
       finishDialog.remove();
+      clipDialog.element.remove();
       deleteDialog.remove();
     },
   };

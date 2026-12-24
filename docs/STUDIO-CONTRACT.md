@@ -155,6 +155,7 @@ DELETE /api/episodes/:id        -> { deleted: true }, 409 while published
 POST   /api/episodes/:id/notes  -> { title, description, chapters }   suggestions from a local language model
 GET    /podcast.xml             public feed of published episodes
 GET    /episodes/:id.mp3        public, published episodes only (Range supported)
+GET    /episodes/:id.voices.json  public, published episodes only: which voices are AI, signed
 ```
 
 Episode:
@@ -175,7 +176,8 @@ Episode:
   cuts: [{ start, end }],      // removed parts, sorted, never overlapping
   chapters: [{ at, title }],   // times in the UNCUT show
   editedDuration,
-  published: null | { at, url },
+  moments: [{ id, start, end, title, quote }], // worth a clip, noted live; times in the UNCUT show
+  published: null | { at, url, voicesUrl, outdated }, // voicesUrl: null when published before it existed
   deletesAt: number | null,    // epoch ms; null when published or kept for good
   feedUrl
 }
@@ -253,3 +255,149 @@ Friend = { url, listenUrl, name, description, carry, mayCarry, live: null | { ti
 - `changed`: another key answers at that address. Removing the friend and adding it again accepts the new key.
 - `carry` + `mayCarry` (the friend set `STATION_MAY_BE_CARRIED=1`): when this station has no show of its own, the friend's live show goes out here too. `/api/station/now` is then `mode: 'live'` with `streamUrl` to play and `from: { name, url }` to credit, and without `room`; `listeners` is null.
 - Names, descriptions and titles come from other people's servers.
+
+## The Table
+
+The studio is a table you sit at, not a desk you operate. It follows the show.
+Four rules on top of the ones above:
+
+1. **People first.** The stage shows who is here and who is talking. Controls appear
+   when you reach for a person, and always from the keyboard.
+2. **AI is always marked.** An AI voice says so in its name plate, in captions, on the
+   listener page and in the finished episode. It can never be taken for a person.
+3. **Nothing invented.** An AI voice states facts only from its sources, and otherwise
+   says that it does not know. The producer quotes what was said, with the time.
+4. **People decide.** AI hears and suggests. It speaks only when somebody at the table
+   asks it to, and stops at once when a person talks over it or presses "Hush".
+
+Everything works without a language model or a speech program. What is missing is
+said once, in plain words, where you would have used it.
+
+### Seats
+
+`web/js/seating.js` is the only place that decides who sits where. You always sit at
+the near edge. Others keep their seat until they leave. A seat has a place in the
+picture and a place in your headphones (`pan`, -1 left to 1 right), and they agree.
+PROGRAM, recordings and what others receive stay centred.
+
+### An AI voice at the table
+
+It is a participant that the server adds: `{ peerId: 'ai-<uuid>', name, role: 'ai', muted, mutedBy, gain }`
+in `people`, `room-joined` and `peer-joined`, like anyone else. There is no WebRTC
+connection to it. **Its speech is not sent through anyone's microphone.** The server
+sends every browser the same clip, and each plays it from the AI's seat, through a strip
+like everybody else's, so faders, mutes, meters, PROGRAM and mix-minus just work.
+
+Host or co-host to server:
+
+```
+seat-voice    { name, voice, about }     one per room; about: who it is, at most 2000 characters
+unseat-voice  {}
+ask-voice     { text? }                  answer now; text is a question typed by a producer
+hush-voice    {}
+```
+
+Server to everyone in the room:
+
+```
+voice-state   { peerId, status: 'listening' | 'thinking' | 'speaking', asked: name | null }
+voice-clip    { peerId, id, index, last, text, url, duration }   one sentence; play in order of index
+voice-stop    { peerId, id }                                     drop what is left of this answer
+```
+
+`url` is `/api/voice/<room>/<clip>.wav`, needs the room token, and is gone after a minute.
+Failures come as `error` with code `voice` and a message to show as is.
+
+It answers when a caption from a person contains its name, or on `ask-voice`. The host's
+browser sends `hush-voice` when a person talks over it for 0.4 seconds. Every answer is
+kept as a take with `kind: 'voice'`, `role: 'ai'`, so the editor has it on its own track.
+
+`studio.state.voice`: null | `{ peerId, name, status, asked, text }`. Actions: `seatVoice({ name, voice, about })`,
+`unseatVoice()`, `askVoice(text?)`, `hushVoice()`.
+
+### The producer
+
+Reads the captions of a show that is on air and keeps, for hosts and co-hosts only:
+
+```
+producer-notes {
+  status: 'off' | 'listening' | 'unavailable', message,
+  topic: string | null,                        // what is being talked about now
+  segments: [{ id, at, title }],               // the running order so far, epoch ms
+  threads: [{ id, at, text, who, quote }],     // promised or asked, not yet picked up
+  question: null | { id, text, for },          // one good next question
+  moments: [{ id, start, end, title, quote }]  // worth a clip
+}
+```
+
+`quote` is copied from a caption, never written by the model; a note whose quote cannot be
+found in the captions is dropped. Client to server: `producer-done { id }` takes a thread or
+question off the list. `studio.state.producer` holds the latest; action `producerDone(id)`.
+
+### Direction by voice
+
+A host or co-host can say "Studio, bring Micah in". `server/lib/direction.js` reads captions
+of hosts and co-hosts only, with a fixed list of orders and no language model:
+
+| Say "Studio, ..." | What happens |
+|---|---|
+| bring (or let, put) *name* in | that waiting guest comes in |
+| mute / unmute *name* | as with the button |
+| turn *name* up / down | 20 points on the fader |
+| hush | the AI voice stops |
+
+The server sends `direction { action, peerId, name }` only to the browser of whoever said it,
+which uses the same actions as the buttons and shows what it did, with an undo.
+`studio.state.direction`: null | `{ id, text, undo }`. An unclear name does nothing.
+Going on air, off air and ending the show always need a hand on the button. This works
+while captions run: with an AI voice, the producer, or a listener who follows them.
+
+### Listeners who take part
+
+`POST /api/live/<room>/questions { text, name? }` needs no token, only a show that is on air.
+At most 280 characters, 3 per visitor in 5 minutes and 100 waiting per show; when it is full,
+the network that sent most loses its oldest one. Only `application/json`, so another website
+cannot make its visitors ask. Hosts and co-hosts get `questions { questions: [{ id, at, name, text }] }` and answer with `question-done { id }`.
+`studio.state.questions` holds the list; action `questionDone(id)`. The text is a stranger's:
+it is shown as text and never handed to an AI by itself.
+
+Captions on the listener page can be read in another language. The listener's own browser
+translates them, so nothing leaves the device. Captions of an AI voice carry `ai: true` and
+are shown with "(AI)" after the name.
+
+### Video clips
+
+`web/js/ui/clip.js`, in the episode editor. A passage becomes a tall video (1080 by
+1920, MP4 where the browser can, else WebM), made in the browser at playing speed.
+
+- `filmClip({ audioUrl, episode, start, end, title, canvas, onProgress, signal })`
+  gives a Blob. It uses the same table as the studio (`createTableScene({ size })`),
+  leaves out what was cut from the episode, and lights whoever the transcript says
+  is speaking.
+- At most 3 minutes. It stops with a clear message when the page is hidden, because
+  browsers then stop drawing.
+- An AI voice is named as "Juno (AI voice)" for as long as its words are on screen.
+- `episode.moments` are what the producer noted during the show. The editor lists
+  them under "Worth a clip".
+
+### Names
+
+Transcription gets the names of the people at the table as a hint
+(`namesIn` in `live-captions.js`, `names` in `whisper-transcriber.js`). Without it
+"Juno, why ..." was heard as "Do you know why ...", and the AI voice never answered.
+
+### The record of voices
+
+Publishing signs a statement with the station's own key and serves it next to the MP3
+as `/episodes/<id>.voices.json`: `{ card, key, signature }`. The signature is over the
+text `card`, which holds
+`{ version: 1, episode, title, station, publishedAt, sha256, voices: [{ name, ai }] }`.
+`sha256` is of the MP3, so the statement fits that one file.
+
+- The feed adds a sentence to the description ("Juno is an AI voice.") and links to
+  the statement with `<atom:link rel="describedby">`.
+- `ai: false` means only that the voice came through a microphone. A synthetic voice sent
+  that way is not noticed.
+- It lists the voices the station has a recording of, and its own AI voice even when that
+  recording was lost. Names are what people called
+  themselves. An episode made only from the broadcast mix has an empty list.

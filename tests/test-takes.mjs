@@ -15,13 +15,15 @@ import { after, before, test } from 'node:test';
 process.env.JWT_SECRET = 'test-secret';
 const { generateCrewToken, generateRoomToken, verifyToken } = await import('../server/lib/auth.js');
 const { createTakes } = await import('../server/lib/takes.js');
+const { writeWav } = await import('../server/lib/speech.js');
 
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
 const dir = mkdtempSync(path.join(os.tmpdir(), 'openstudio-takes-test-'));
 const limits = { pieceBytes: 200000, takeBytes: 300000, takesPerRoom: 8, guestTakes: 3, guestBytes: 300000, zips: 2, downloads: 10, stalledMs: 300, roomBytes: 600000, totalBytes: 2000000, keepMs: 60000 };
 const now = Date.now();
 let onStation = null;
-const options = { dir, verifyToken, limits, clientIp: req => req.headers['x-test-ip'] || req.headers.authorization, isPriority: roomId => roomId === onStation };
+const names = new Map(); // peerId -> name at the table
+const options = { dir, verifyToken, limits, clientIp: req => req.headers['x-test-ip'] || req.headers.authorization, isPriority: roomId => roomId === onStation, nameIn: (roomId, peerId) => names.get(peerId) };
 const takes = createTakes(options);
 const server = http.createServer((req, res) => {
   if (!takes.handle(req, res)) res.writeHead(404).end();
@@ -62,6 +64,53 @@ test('pieces are joined in order, and a repeated piece says where to resume', as
   const [take] = (await (await fetch(`${base}/${roomId}`, { headers: host.headers })).json()).takes;
   assert.deepEqual([take.name, take.size, take.complete, take.peerId], ['Nora', 6, true, nora.peerId]);
   assert.equal(await (await fetch(`${base}/${roomId}/${takeId}`, { headers: host.headers })).text(), 'abcdef');
+});
+
+test('an answer of the AI voice is a take of its own, which nobody can send or crowd out', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const roomId = randomUUID();
+  const host = person(roomId, 'host');
+  const wav = path.join(dir, 'answer.wav');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=0.2:r=24000', '-ac', '1', wav]);
+  assert.equal((await send(host, roomId, randomUUID(), 0, 'RIFF', { type: 'audio/wav' })).status, 400, 'only the station makes these');
+  for (let i = 0; i < limits.takesPerRoom; i++) {
+    await takes.keepVoice(roomId, { peerId: 'ai-1', name: 'Ava', startedAt: now + 1000 * i, wav: readFileSync(wav) });
+  }
+  await assert.rejects(takes.keepVoice(roomId, { peerId: 'ai-1', name: 'Ava', startedAt: now, wav: readFileSync(wav) }), /too many/);
+  assert.equal((await send(person(roomId), roomId, randomUUID(), 0, 'abc')).status, 200, 'people still have their places');
+  const take = (await takes.list(roomId)).find(({ role }) => role === 'ai');
+  assert.deepEqual([take.role, take.kind, take.mimeType, take.complete], ['ai', 'voice', 'audio/wav', true]);
+  const zip = path.join(dir, 'voice.zip');
+  writeFileSync(zip, Buffer.from(await (await fetch(`${base}/${roomId}/tracks.zip`, { headers: host.headers })).arrayBuffer()));
+  assert.match(execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' }), /Ava - AI voice\.flac/);
+});
+
+test('answers of AI voices use the space of whoever let them sit down, and are remembered without it', async () => {
+  const small = mkdtempSync(path.join(os.tmpdir(), 'openstudio-takes-test-'));
+  const store = createTakes({ ...options, dir: small, limits: { ...limits, totalBytes: 40000 } });
+  const wav = writeWav({ pcm: Buffer.alloc(8000), rate: 8000, channels: 1 }); // half a second
+  const keep = (roomId, address, startedAt = now, peerId = 'ai-1') => store.keepVoice(roomId, { peerId, name: 'Ava', address, startedAt, wav });
+  const rooms = [randomUUID(), randomUUID(), randomUUID()];
+  await keep(rooms[0], 'x');
+  await assert.rejects(keep(rooms[1], 'x'), /no room/, 'a quarter for each address');
+  await keep(rooms[2], 'y');
+
+  assert.deepEqual(await store.list(rooms[1]), []);
+  assert.deepEqual(await store.voices(rooms[1]), [{ peerId: 'ai-1', name: 'Ava', start: now, end: now + 500 }]);
+  await assert.rejects(keep(rooms[1], 'x', now + 9000));
+  await assert.rejects(keep(rooms[1], 'x', now + 9000, 'ai-2'));
+  assert.deepEqual((await store.voices(rooms[1])).map(({ peerId, start, end }) => [peerId, start - now, end - now]), [['ai-1', 0, 9500], ['ai-2', 9000, 9500]]);
+  assert.deepEqual(await store.voices(randomUUID()), []);
+  await store.close();
+  rmSync(small, { recursive: true, force: true });
+});
+
+test('a recording has the name that its owner has at the table', async () => {
+  const roomId = randomUUID();
+  const [guest, gone] = [person(roomId), person(roomId)];
+  names.set(guest.peerId, 'Ava 2');
+  await send(guest, roomId, randomUUID(), 0, 'abc', { name: 'Ava' });
+  await send(gone, roomId, randomUUID(), 0, 'abc', { name: 'Nora' });
+  assert.deepEqual((await takes.list(roomId)).map(({ name }) => name).sort(), ['Ava 2', 'Nora']);
 });
 
 test('two copies of the same piece at once are stored once', async () => {

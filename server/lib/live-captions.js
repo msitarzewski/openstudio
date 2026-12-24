@@ -12,11 +12,13 @@
  * Listeners follow a show with Server-Sent Events, no token needed:
  *
  *   GET /api/live/<room>/captions
- *     event: caption         { id, start, end, text, speaker }
+ *     event: caption         { id, start, end, text, speaker, ai? }
  *     event: caption-status  { status, message }
  *     event: end             { reason }      the show is over
  *
  *   start, end  epoch milliseconds
+ *   ai          true when an AI voice said it, as far as the station knows. When in
+ *               doubt it is true: nobody may take an AI for a person.
  *   speaker     the name of the loudest unmuted person at that time, or null when unclear
  *   status      'on' | 'starting' | 'behind' (parts are missing) | 'off' (nothing on air)
  *               | 'idle' (nobody follows) | 'unavailable'
@@ -182,6 +184,8 @@ const INVENTED = [
 // Possible, but only as a short remark. Over a long stretch of sound it is made up.
 const SHORT_REMARK = /^(thank you( (so|very) much)?|thanks|bye( bye)?|okay|ok|oh|so|yeah|yes|no|hmm|the end)$/;
 
+const plainWords = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
+
 /**
  * Tidy what whisper wrote, and drop what nobody said.
  * @param {string} heard
@@ -279,7 +283,9 @@ const NOT_LIVE = 'Captions are not available, because this broadcast runs faster
 
 const eventText = (event, data, id) =>
   `${id ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-const forListeners = ({ id, start, end, text, speaker }) => ({ id, start, end, text, speaker });
+const forListeners = ({ id, start, end, text, speaker, speakerId }) => ({
+  id, start, end, text, speaker, ...(speakerId?.startsWith('ai-') && { ai: true }) // never to be taken for a person
+});
 
 /**
  * Emits 'caption' { roomId, caption } and 'status' { roomId, status: { status, message } }.
@@ -293,13 +299,16 @@ export class LiveCaptions extends EventEmitter {
    * @param {string} [options.ffmpeg]
    * @param {(roomId: string) => boolean} [options.isPriority] - is this the show on the
    *   station's own address? It is captioned before any other. Asked again all the time.
+   * @param {(roomId: string) => string[]} [options.namesIn] - who is at the table, so that names are heard right
+   * @param {(roomId: string, time: { start: number, end: number }, known: boolean) => { peerId: string, name: string }|null} [options.aiIn]
+   *   which AI voice is heard then, from table-voice.js; known: a snapshot says who was the loudest
    * @param {(req: object) => string} [options.clientIp] - the visitor's address
    * @param {object} [options.limits] - changes to CAPTION_LIMITS
    * @param {() => number} [options.now]
    * @param {object} [options.timers] - setTimeout, clearTimeout, setInterval, clearInterval
    */
   constructor({
-    relay, transcriber = whisper, ffmpeg = 'ffmpeg', isPriority = () => false,
+    relay, transcriber = whisper, ffmpeg = 'ffmpeg', isPriority = () => false, namesIn = () => [], aiIn = () => null,
     clientIp = (req) => req.socket.remoteAddress, limits = {}, now = Date.now, timers = globalThis
   }) {
     super();
@@ -308,6 +317,8 @@ export class LiveCaptions extends EventEmitter {
     this.ffmpeg = ffmpeg;
     this.limits = { ...CAPTION_LIMITS, ...limits };
     this.isPriority = isPriority;
+    this.namesIn = namesIn;
+    this.aiIn = aiIn;
     this.clientIp = clientIp;
     this.addresses = new AddressLimit(this.limits.listenersPerAddress);
     this.now = now;
@@ -810,9 +821,15 @@ export class LiveCaptions extends EventEmitter {
       });
   }
 
+  /** Snapshots come from a browser. What the station knows about its AI voice counts for more. */
+  #speaker(room, { start, end }) {
+    const person = loudestPerson(room.heard, start, end);
+    return this.aiIn(room.roomId, { start, end }, Boolean(person)) ?? person;
+  }
+
   /** The next utterance, together with short ones that already wait behind it. */
   #take(room) {
-    const speaker = ({ start, end }) => loudestPerson(room.heard, start, end);
+    const speaker = (utterance) => this.#speaker(room, utterance);
     let next = room.waiting.shift();
     let who = speaker(next);
     while (room.waiting.length) {
@@ -835,6 +852,7 @@ export class LiveCaptions extends EventEmitter {
   async #transcribe(room, { pcm, start, end, voiced }, signal) {
     const began = this.now();
     const long = pcm.length >= LANGUAGE_SECONDS * RATE * 2;
+    const names = this.namesIn(room.roomId);
     let heard;
     let folder;
     try {
@@ -844,6 +862,7 @@ export class LiveCaptions extends EventEmitter {
       signal.throwIfAborted();
       heard = await this.transcriber.transcribeWords(file, {
         language: (!long && room.language) || 'auto',
+        names,
         timeoutMs: this.limits.whisperMs,
         signal
       });
@@ -864,10 +883,12 @@ export class LiveCaptions extends EventEmitter {
     if (signal.aborted) return;
     room.failures = 0;
 
-    const text = spokenText(joinWords(heard.words), voiced);
+    const said = joinWords(heard.words);
+    // With nothing to hear, whisper may repeat the hint it was given
+    const text = names.length && plainWords(said) === plainWords(whisper.namesHint(names)) ? null : spokenText(said, voiced);
     if (text) {
       if (long) room.language = heard.language;
-      const person = loudestPerson(room.heard, start, end);
+      const person = this.#speaker(room, { start, end });
       const caption = {
         id: randomUUID(), start, end, text, speaker: person?.name || null, speakerId: person?.peerId ?? null
       };

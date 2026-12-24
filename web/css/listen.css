@@ -11,6 +11,11 @@
   justify-content: center;
   padding: var(--space-6) var(--space-4);
   gap: var(--space-6);
+  background: linear-gradient(rgba(10, 10, 15, 0.35), rgba(10, 10, 15, 0.7)), url("../img/table/wide/still.webp") center / cover fixed var(--void);
+}
+
+@media (orientation: portrait) {
+  .listen-shell { background-image: linear-gradient(rgba(10, 10, 15, 0.35), rgba(10, 10, 15, 0.7)), url("../img/table/tall/still.webp"); }
 }
 
 .listen-card {
@@ -239,6 +244,20 @@
   color: var(--text-on-amber);
 }
 
+.listen-language { width: auto; }
+.listen-language[hidden], .listen-ask[hidden] { display: none; }
+
+.listen-ask {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.listen-ask #ask-text { grid-column: 1 / -1; }
+.listen-ask-note { grid-column: 1 / -1; font-size: var(--text-sm); color: var(--text-secondary); text-align: left; }
+.listen-ask-note:empty { display: none; }
+
 .listen-captions {
   width: 100%;
   padding: var(--space-4);
@@ -270,6 +289,8 @@
   line-height: 1.45;
   color: var(--text-primary);
 }
+
+.listen-caption-speaker.is-ai { color: #9fdcff; }
 
 .listen-caption-speaker {
   font-family: var(--font-display);

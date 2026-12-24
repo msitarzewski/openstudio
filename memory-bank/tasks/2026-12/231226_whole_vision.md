@@ -44,8 +44,6 @@ See `decisions.md`, entries of 2026-12-23.
 - Whisper often leaves out "um" and "uh", so "Remove ums" cannot find them all
   (1 of 3 in the talk show). About 9% of word edges are off by more than 0.1 s.
 - Live captions run for three shows at most.
-- `server/lib/capabilities.js`, `server/test-clean.js` and `web/test-client.js`
-  are no longer used by anything.
 
 ## Not built
 Rooms of 25 or more, a Raspberry Pi image, finding stations beyond friends.

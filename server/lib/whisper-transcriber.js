@@ -101,11 +101,14 @@ export async function isReady() {
   return existsSync(whisperBin()) && await findModel() !== null;
 }
 
+/** Who may be named in the sound. Whisper takes this for what was said before, so it knows how to spell them. */
+export const namesHint = (names) => `${[...new Set(names)].slice(0, 20).join(', ')}.`;
+
 /**
  * Run whisper.cpp on a 16 kHz mono WAV file and read what it wrote.
  * @returns {Promise<{ language: string, segments: Array<{start: number, end: number, text: string, tokens?: object[]}> }>}
  */
-async function runWhisper(wavPath, { model, language = 'auto', extra = [], signal, timeoutMs, onProgress }) {
+async function runWhisper(wavPath, { model, language = 'auto', names = [], extra = [], signal, timeoutMs, onProgress }) {
   if (!/^[a-z]{2,20}$/.test(language)) throw new Error('Unknown language code');
   const work = await makeScratch(os.tmpdir(), 'openstudio-transcribe');
   try {
@@ -115,7 +118,8 @@ async function runWhisper(wavPath, { model, language = 'auto', extra = [], signa
         '-m', model, '-f', wavPath, '-l', language,
         // A show may be on air on this computer, so leave it half of the processors
         '-t', String(Math.max(1, Math.floor(os.cpus().length / 2))),
-        '-oj', '-of', output, '-pp', ...extra
+        '-oj', '-of', output, '-pp',
+        ...(names.length ? ['--prompt', namesHint(names)] : []), ...extra
       ], { stdio: ['ignore', 'ignore', 'pipe'], signal, timeout: timeoutMs, killSignal: 'SIGKILL' });
       try {
         os.setPriority(proc.pid, os.constants.priority.PRIORITY_LOW);
@@ -195,6 +199,7 @@ function joinTokens(segments) {
  * @param {string} wavPath
  * @param {object} [options]
  * @param {string} [options.language] - 'en', 'de', ... or 'auto'
+ * @param {string[]} [options.names] - of the people who may be mentioned
  * @param {string} [options.model]
  * @param {AbortSignal} [options.signal]
  * @param {number} [options.timeoutMs]

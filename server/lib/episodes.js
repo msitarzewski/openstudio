@@ -14,6 +14,7 @@
  *   DELETE /api/episodes/:id          delete it for good; not while it is published
  *   GET    /podcast.xml               public
  *   GET    /episodes/:id.mp3          public, published episodes only (Range)
+ *   GET    /episodes/:id.voices.json  public: which voices are people's and which are AI, signed
  *
  * How an episode is made
  *   1. The takes are hard-linked into the episode's own folder, because the
@@ -23,37 +24,51 @@
  *      'mix' (as broadcast) and 'originals' (the voices mixed again). Cuts,
  *      words and chapters therefore fit both.
  *   3. Each voice is transcribed by itself, so every word has a sure speaker.
- *   4. To render, the audio streams through this process, which leaves out the
+ *   4. What the producer noted while the show was on air comes along: `moments`
+ *      are worth a clip, and its running order gives the first chapters.
+ *   5. To render, the audio streams through this process, which leaves out the
  *      cuts and crossfades each joint. The number of cuts makes no difference to
  *      ffmpeg. The loudness of the finished MP3 is measured, not assumed.
  *
  * A published episode is a copy of what was rendered at that moment. Later edits
  * change nothing in public until someone publishes again.
  *
+ * With it goes a statement about its voices, signed with the station's key:
+ *   { card, key, signature }, the envelope of signCard() in network.js. `card` is the text of
+ *   { version: 1, episode, title, station, publishedAt, sha256, voices: [{ name, ai }] }
+ * sha256 is that of the published MP3. The statement says only what the station
+ * knows: which seats its own software gave to an AI voice, among those that spoke
+ * during the show, also when the AI's own track was lost.
+ * Whoever plays a synthetic voice into a microphone is in it as a
+ * person, and names are what people called themselves. It proves no more than
+ * that this station said so about this file.
+ *
  * An episode that is not published is deleted when nobody has opened or changed
  * it for EPISODES_KEEP_DAYS (90; 0 keeps everything). `deletesAt` says when.
  *
  * On disk, in <dir>/<id>/: episode.json (the record and the edits), words.json,
- * analysis.json, take-N.webm|m4a, mix.* and originals.*, final-N.mp3. Heavy work
+ * analysis.json, take-N.webm|m4a|wav, mix.* and originals.*, final-N.mp3. Heavy work
  * happens in a work folder and is moved into place when it is complete, so a
  * restart at any moment finds either the old state or the new one, and carries on.
  */
 
 import { spawn } from 'child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
-import { createWriteStream } from 'fs';
+import { createReadStream, createWriteStream } from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import * as logger from './logger.js';
+import { createMind } from './mind.js';
 import * as showNotes from './show-notes-generator.js';
 import { makeScratch, removeDeadScratch } from './whisper-transcriber.js';
 
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TAKE_TYPES = {
   'audio/webm': { extension: 'webm', demuxer: 'matroska' },
-  'audio/mp4': { extension: 'm4a', demuxer: 'mov' }
+  'audio/mp4': { extension: 'm4a', demuxer: 'mov' },
+  'audio/wav': { extension: 'wav', demuxer: 'wav' } // an AI voice
 };
 const GB = 1024 ** 3;
 
@@ -70,6 +85,9 @@ const PAUSE_SECONDS = 1.2;
 const LATE = 0.015; // whisper.cpp marks the end of a word this much too late on average
 const ROOM = 0.25; // seconds kept around speech, so that words are not clipped
 const PEAKS = 2000;
+
+const CLIP_SECONDS = { least: 15, most: 75 };
+const CAPTION_LATE = 1.5; // seconds; what was noted live can seem to start this much too late
 
 const LOUDNESS = -16; // LUFS
 const TRUE_PEAK = -1; // dBTP
@@ -117,6 +135,8 @@ export const LIMITS = {
   keyWindowMs: 15 * 60 * 1000
 };
 
+const PUBLIC_FILE = /^\/episodes\/([^/]+)\.(mp3|voices\.json)$/;
+
 class Refusal extends Error {
   constructor(status, message, headers = {}) {
     super(message);
@@ -131,22 +151,24 @@ class Plain extends Error {}
 /**
  * @param {object} deps
  * @param {string} deps.dir - where episodes are kept
- * @param {{ list: (roomId: string) => Promise<object[]> }} deps.takes
- * @param {string} deps.takesDir - holds <roomId>/<takeId>.<webm|m4a>
+ * @param {{ list: (roomId: string) => Promise<object[]>, notes: (roomId: string) => Promise<object>, voices: (roomId: string) => Promise<object[]> }} deps.takes - takes.js
+ * @param {string} deps.takesDir - holds <roomId>/<takeId>.<webm|m4a|wav>
  * @param {(token: string) => { valid: boolean, payload?: object }} deps.verifyToken
  * @param {(episodeId: string) => string} deps.signEpisodeToken - JWT { episodeId, type: 'episode' }
  * @param {{ isReady: Function, transcribeWords: Function }} deps.transcriber - whisper-transcriber.js
  * @param {{ buildFeed: Function, buildMetadata: Function }} deps.podcast - podcast.js
  * @param {{ name: string, description: string, url?: string, imageUrl?: string, author?: string, language?: string }} deps.station
+ * @param {(statement: object) => { card: string, key: string, signature: string }} deps.sign - with the station's identity
  * @param {string} deps.stationKey - without one, nothing can be published
  * @param {string | ((req: import('http').IncomingMessage) => string)} deps.baseUrl - public address, no trailing slash needed
  * @param {(req: import('http').IncomingMessage) => string} [deps.clientIp] - for the limits per person; needed behind a proxy
  * @param {{ suggestNotes: Function }} [deps.notesWriter] - show-notes-generator.js
+ * @param {{ ask: Function }} [deps.mind] - the station's one language model, from mind.js
  * @param {object} [deps.limits]
  */
 export function createEpisodes({
-  dir, takes, takesDir, verifyToken, signEpisodeToken, transcriber, podcast, station, stationKey, baseUrl,
-  clientIp = req => req.socket.remoteAddress, notesWriter = showNotes, limits: changed = {}
+  dir, takes, takesDir, verifyToken, signEpisodeToken, transcriber, podcast, station, sign, stationKey, baseUrl,
+  clientIp = req => req.socket.remoteAddress, notesWriter = showNotes, mind = createMind(), limits: changed = {}
 }) {
   const limits = { ...LIMITS, ...changed };
   const episodes = new Map(); // id -> record
@@ -409,6 +431,11 @@ export function createEpisodes({
       const firstAt = birthtimeMs > 0 && birthtimeMs <= mtimeMs + 1 ? birthtimeMs : null;
       Object.assign(mine, { peerId, name, kind, role, mimeType, startedAt, complete, firstAt, lastAt: mtimeMs });
     }
+    // The takes may be deleted by now. What came along before is still true then.
+    const live = await takes.notes(episode.roomId);
+    if (live.segments.length || live.moments.length) episode.live = live;
+    const spoke = await takes.voices(episode.roomId);
+    if (spoke.length) episode.spoke = spoke;
     return found;
   }
 
@@ -444,7 +471,7 @@ export function createEpisodes({
     await withWorkFolder(episode, async (work) => {
       const { parts, broken, shortened, tooLate } = await decodeAll(episode, work);
       if (!parts.length) throw new Plain('The recordings of this show could not be read.');
-      const { chosen, strangers, duration, tooLong } = layOut(parts, broken, episode.hostPeerId, limits.showSeconds);
+      const { origin, chosen, strangers, duration, tooLong } = layOut(parts, broken, episode.hostPeerId, limits.showSeconds);
       const mixes = withoutOverlap(chosen.filter(({ take }) => take.kind === 'mix')).map(part => within(part, 0, duration)).filter(Boolean);
       const voices = chosen.filter(({ take }) => take.kind !== 'mix');
 
@@ -499,21 +526,31 @@ export function createEpisodes({
       const speakers = [];
       const speech = [];
       for (const part of versions.originals) {
-        const { peerId, name } = part.take;
+        const { peerId, name, role } = part.take;
         let speaker = speakers.find(s => s.peerId === peerId);
-        if (!speaker) speakers.push(speaker = { id: `s${speakers.length + 1}`, name, peerId });
+        if (!speaker) speakers.push(speaker = { id: `s${speakers.length + 1}`, name, peerId, ai: role === 'ai' });
         const file = `speech-${speech.length + 1}.wav`;
         await fs.rename(part.speech, folder(episode, file));
         speech.push({ file, at: part.at, speaker: speaker.id });
       }
+      // An AI voice whose own track was lost can still be heard in the full show
+      for (const { peerId, name, start, end } of sources.includes('mix') ? episode.spoke ?? [] : []) {
+        const during = end / 1000 > origin && start / 1000 < origin + duration;
+        if (during && !speakers.some(s => s.peerId === peerId)) speakers.push({ id: `s${speakers.length + 1}`, name, peerId, ai: true });
+      }
       Object.assign(episode, {
         sources,
         source: sources.includes(episode.source) ? episode.source : sources[0],
-        speakers: speakers.map(({ id, name }) => ({ id, name })),
+        speakers: speakers.map(({ id, name, ai }) => ({ id, name, ...(ai && { ai }) })), // listeners and editors must be able to tell
         speech,
         notes,
         duration
       });
+      if (episode.live) {
+        episode.origin = origin;
+        episode.moments = placeMoments(episode.live.moments, origin, duration, chosen);
+        episode.chapters = placeChapters(episode.live.segments, origin, duration); // nobody can have made any yet
+      }
       await save(episode);
     });
   }
@@ -671,6 +708,14 @@ export function createEpisodes({
     }
     words = words.sort((a, b) => a.start - b.start || a.end - b.end).map((word, i) => ({ id: `w${i + 1}`, ...word }));
     await writeJson(folder(episode, 'words.json'), words);
+    if (episode.live) {
+      const { live: { segments }, origin, duration } = episode;
+      episode.moments = fitMoments(episode.moments, words, duration);
+      // Somebody may have been at work on the chapters since; then they are theirs
+      if (JSON.stringify(episode.chapters) === JSON.stringify(placeChapters(segments, origin, duration))) {
+        episode.chapters = placeChapters(segments, origin, duration, words);
+      }
+    }
     episode.transcript = 'ready';
     await save(episode);
     await cleanUp();
@@ -689,7 +734,7 @@ export function createEpisodes({
       const spoken = path.join(work, 'spoken.wav');
       await copySpeech(file, envelope.dataStart, parts, spoken);
       const { words } = await transcriber.transcribeWords(spoken, {
-        language: 'auto', signal: running.stop.signal, timeoutMs: limits.whisperMs, onProgress
+        language: 'auto', names: episode.speakers.map(({ name }) => name).filter(Boolean), signal: running.stop.signal, timeoutMs: limits.whisperMs, onProgress
       });
       return cleanWords(words.map(word => ({
         ...word,
@@ -854,7 +899,7 @@ export function createEpisodes({
       if (notesLine[0] !== mine) await turn;
       if (gone.signal.aborted || res.destroyed) throw new Refusal(503, 'Stopped.');
       const lines = asLines(kept, episode.speakers);
-      const notes = await notesWriter.suggestNotes(lines, { signal: gone.signal });
+      const notes = await notesWriter.suggestNotes(lines, { signal: gone.signal, mind });
       const tidy = (value, longest) => cleanText(String(value ?? '').slice(0, longest), 'description', longest);
       const chapters = [];
       for (const { line, title } of [...notes.chapters].sort((a, b) => a.line - b.line)) {
@@ -905,10 +950,12 @@ export function createEpisodes({
       silences: analysis?.silences || [],
       cuts: episode.cuts,
       chapters: episode.chapters,
+      moments: episode.moments ?? [], // older episodes have none
       editedDuration: episode.duration && editedLength(episode.cuts, episode.duration),
       published: published && {
         at: published.at,
         url: publicUrl(episode, req),
+        voicesUrl: voicesUrl(episode, req),
         outdated: episode.status !== 'rendered' || published.file !== episode.final.file
       },
       deletesAt: deletesAt(episode),
@@ -917,6 +964,35 @@ export function createEpisodes({
   }
 
   const publicUrl = (episode, req) => `${base(req)}/episodes/${episode.id}.mp3`;
+  /** Null for what was published before there were statements. */
+  const voicesUrl = (episode, req) => (episode.published.voices ? `${base(req)}/episodes/${episode.id}.voices.json` : null);
+
+  /** Put the finished MP3 in public, with a signed statement about its voices. */
+  async function publish(episode) {
+    const { final } = episode;
+    if (episode.status !== 'rendered') throw new Refusal(409, 'Make the finished MP3 first.');
+    if (!final.title) throw new Refusal(409, 'Give the episode a title first.');
+    const hash = createHash('sha256');
+    await pipeline(createReadStream(folder(episode, final.file)), hash);
+    // Reading a long show takes a moment, in which somebody may have changed or deleted it
+    if (episodes.get(episode.id) !== episode || episode.status !== 'rendered' || episode.final !== final) {
+      throw new Refusal(409, 'The episode was changed just now. Make the finished MP3 again first.');
+    }
+    // Publishing again replaces the audio but keeps its place in the feed
+    const at = episode.published?.at || Date.now();
+    const voices = sign({
+      version: 1,
+      episode: episode.id,
+      title: final.title,
+      station: station.name,
+      publishedAt: at,
+      sha256: hash.digest('hex'),
+      voices: episode.speakers.map(({ name, ai }) => ({ name, ai: Boolean(ai) }))
+    });
+    episode.published = { ...final, id: episode.id, at, voices };
+    await save(episode);
+    await dropOldFiles(episode);
+  }
 
   // ---------------------------------------------------------------- requests
 
@@ -957,6 +1033,7 @@ export function createEpisodes({
       duration: null,
       cuts: [],
       chapters: [],
+      moments: [],
       final: null,
       published: null
     };
@@ -1049,8 +1126,13 @@ export function createEpisodes({
     }
     if (pathname.startsWith('/episodes/')) {
       if (!reading) throw new Refusal(405, 'Not allowed.');
-      const { published } = episodes.get(pathname.slice('/episodes/'.length, -'.mp3'.length)) || {};
-      if (!published) throw new Refusal(404, 'Not found.');
+      const [, id, kind] = PUBLIC_FILE.exec(pathname);
+      const { published } = episodes.get(id) || {};
+      if (!published || (kind === 'voices.json' && !published.voices)) throw new Refusal(404, 'Not found.');
+      if (kind === 'voices.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, no-cache', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(published.voices));
+      }
       return sendFile(req, res, path.join(dir, published.id, published.file), {
         etag: `"${published.id}-${published.version}"`, 'Cache-Control': 'public, no-cache', 'Access-Control-Allow-Origin': '*'
       });
@@ -1130,16 +1212,10 @@ export function createEpisodes({
         req.resume();
         return reply(200, await suggest(episode, req, res));
 
-      case 'POST publish': {
+      case 'POST publish':
         checkStationKey(req, (await readBody(req))?.stationKey);
-        if (episode.status !== 'rendered') throw new Refusal(409, 'Make the finished MP3 first.');
-        if (!episode.final.title) throw new Refusal(409, 'Give the episode a title first.');
-        // Publishing again replaces the audio but keeps its place in the feed
-        episode.published = { ...episode.final, id, at: episode.published?.at || Date.now() };
-        await save(episode);
-        await dropOldFiles(episode);
+        await publish(episode);
         return reply(200, await view(episode, req));
-      }
 
       default:
         throw new Refusal(['', 'audio', 'file', 'render', 'notes', 'publish'].includes(action) ? 405 : 404, 'Not found.');
@@ -1153,7 +1229,12 @@ export function createEpisodes({
       .sort((a, b) => b.published.at - a.published.at)
       .map((episode) => {
         const { title, description, author, at, duration, bytes, chapters } = episode.published;
-        return { id: episode.id, title, description, author, publishedAt: at, duration, bytes, audioUrl: publicUrl(episode, req), chapters };
+        return {
+          id: episode.id, title, author, publishedAt: at, duration, bytes, chapters,
+          description: [description, aboutVoices(episode.speakers)].filter(Boolean).join('\n\n'),
+          audioUrl: publicUrl(episode, req),
+          voicesUrl: voicesUrl(episode, req)
+        };
       });
   }
 
@@ -1199,7 +1280,7 @@ export function createEpisodes({
     handle(req, res) {
       const [pathname, search = ''] = req.url.split('?');
       const ours = pathname === '/api/episodes' || pathname.startsWith('/api/episodes/') || pathname === '/podcast.xml'
-        || (/^\/episodes\/[^/]+\.mp3$/.test(pathname));
+        || PUBLIC_FILE.test(pathname);
       if (!ours) return false;
       answer(req, res, pathname, new URLSearchParams(search)).catch((error) => {
         if (!(error instanceof Refusal)) logger.error('Episode request failed:', error.message);
@@ -1272,6 +1353,100 @@ export function shiftChapters(chapters, cuts, duration) {
   return [...moved].map(([at, title]) => ({ at, title }));
 }
 
+/** 'Juno is an AI voice.' for listeners, or nothing when everybody is a person. */
+function aboutVoices(speakers) {
+  // One that left and came back is there twice
+  const ais = [...new Set(speakers.filter(({ ai }) => ai).map(({ name }) => name))];
+  if (ais.length < 2) return ais.length ? `${ais[0]} is an AI voice.` : '';
+  return `${ais.slice(0, -1).join(', ')} and ${ais.at(-1)} are AI voices.`;
+}
+
+// ------------------------------------------------ what was noted during the show
+
+/** Moments on the clock of the show, without those that were not recorded. */
+export function placeMoments(moments, origin, duration, parts) {
+  const recorded = [];
+  for (const { at, seconds } of [...parts].sort((a, b) => a.at - b.at)) {
+    const last = recorded.at(-1);
+    if (last && at <= last.end) last.end = Math.max(last.end, at + seconds);
+    else recorded.push({ start: at, end: at + seconds });
+  }
+  return moments.flatMap(({ id, start, end, title, quote }) => {
+    const from = start / 1000 - origin;
+    const to = end / 1000 - origin;
+    const inside = { start: clamp(from, 0, duration), end: clamp(to, 0, duration) };
+    const heard = recorded.reduce((sum, part) => sum + Math.max(0, Math.min(inside.end, part.end) - Math.max(inside.start, part.start)), 0);
+    // With half of it missing it is not the moment that somebody noted
+    if (!heard || heard < (to - from) / 2) return [];
+    return [{ id, start: round(inside.start), end: round(inside.end), title, quote }];
+  });
+}
+
+/** The running order as chapters. With words, they start where a sentence does. */
+export function placeChapters(segments, origin, duration, words = []) {
+  const sentences = asSentences(words);
+  const at = new Map(); // of all subjects before the recording, the last one was still going on
+  for (const segment of segments) {
+    const time = Math.max(0, segment.at / 1000 - origin);
+    if (time < duration) at.set(round(sentenceStart(time, sentences)), segment.title);
+  }
+  return [...at].map(([time, title]) => ({ at: time, title })).sort((a, b) => a.at - b.at).slice(0, LIMITS.chapters);
+}
+
+/** Moments that begin and end between words, and are long enough to make sense alone. */
+export function fitMoments(moments, words, duration) {
+  const sentences = asSentences(words);
+  return moments.map((moment) => {
+    let start = sentenceStart(moment.start, sentences);
+    let { end } = moment;
+    if (end - start < CLIP_SECONDS.least) {
+      // Finish the sentences at both ends, unless one goes on and on
+      const whole = sentences.filter(s => s.end > start && s.start < end);
+      const wider = { start: Math.min(start, ...whole.map(s => s.start)), end: Math.max(end, ...whole.map(s => s.end)) };
+      if (wider.end - wider.start <= CLIP_SECONDS.most) ({ start, end } = wider);
+    }
+    while (end - start < CLIP_SECONDS.least) {
+      // Then add the sentence before or after, whichever takes less time
+      const before = Math.max(...sentences.filter(s => s.start < start).map(s => s.start));
+      const after = Math.min(...sentences.filter(s => s.end > end).map(s => s.end));
+      const [nearest] = [{ start: before, end }, { start, end: after }]
+        .filter(wider => wider.end - wider.start <= CLIP_SECONDS.most)
+        .sort((a, b) => (a.end - a.start) - (b.end - b.start));
+      if (!nearest) break;
+      ({ start, end } = nearest);
+    }
+    // Others may talk at the same time, so one step can lead into another word
+    for (let word; (word = words.find(w => (w.start < start && w.end > start) || (w.start < end && w.end > end)));) {
+      if (word.start < start && word.end > start) start = word.start;
+      else end = word.end;
+    }
+    return { ...moment, start: round(start), end: round(Math.min(end, duration)) };
+  });
+}
+
+/** The start of the sentence that has only just begun at this time, else the time itself. */
+function sentenceStart(time, sentences) {
+  const begun = sentences.filter(({ start, end }) => start < time && end > time && time - start <= CAPTION_LATE);
+  return Math.min(time, ...begun.map(({ start }) => start));
+}
+
+/** Where each person's sentences start and end; a long pause ends one too. */
+function asSentences(words) {
+  const sentences = [];
+  const open = new Map(); // speaker -> the sentence they are in
+  for (const { start, end, text, speaker } of words) {
+    let sentence = open.get(speaker);
+    if (!sentence || start - sentence.end > PAUSE_SECONDS) {
+      sentence = { start, end };
+      sentences.push(sentence);
+      open.set(speaker, sentence);
+    }
+    sentence.end = Math.max(sentence.end, end);
+    if (/[.!?\u2026\u3002\uFF01\uFF1F\u061F]["'\u201D\u2019)]*$/.test(text)) open.delete(speaker);
+  }
+  return sentences;
+}
+
 /** Words as lines of a script: a new one for each speaker, pause or long sentence. */
 function asLines(words, speakers) {
   const lines = [];
@@ -1280,7 +1455,8 @@ function asLines(words, speakers) {
   for (const { start, end, text, speaker } of words) {
     const full = count >= 60 || (count >= 25 && /[.!?\u3002]$/.test(line.text));
     if (!line || line.by !== speaker || start - line.end > PAUSE_SECONDS || full) {
-      line = { by: speaker, speaker: speakers.find(s => s.id === speaker)?.name || 'Guest', start, end, text: '' };
+      const who = speakers.find(s => s.id === speaker);
+      line = { by: speaker, speaker: `${who?.name || 'Guest'}${who?.ai ? ' (AI voice)' : ''}`, start, end, text: '' };
       count = 0;
       lines.push(line);
     }
@@ -1294,9 +1470,9 @@ function asLines(words, speakers) {
 /**
  * The people who run the show are believed about when they recorded. Takes from
  * before roles were kept count as theirs: what is too much can be cut in the
- * editor, what is missing cannot be brought back.
+ * editor, what is missing cannot be brought back. An AI voice runs nothing.
  */
-const isProducer = (take, hostPeerId) => take.kind === 'mix' || take.role !== 'guest' || take.peerId === hostPeerId;
+const isProducer = (take, hostPeerId) => take.kind === 'mix' || !['guest', 'ai'].includes(take.role) || take.peerId === hostPeerId;
 
 /** When the show can have begun at the earliest: what its hosts say, or shortly before the first upload. */
 function earliestStart(takes, hostPeerId) {

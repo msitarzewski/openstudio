@@ -80,16 +80,16 @@ export function cleanAddress(value) {
 
 /**
  * @param {object} deps
- * @param {string} deps.dir - where the key and the list of friends are kept
+ * @param {string} deps.dir - where the list of friends is kept
+ * @param {object} deps.identity - from loadIdentity()
  * @param {boolean} deps.mayBeCarried
  * @param {(key: string, address: string) => void} deps.checkKey - from station.js, throws
  * @param {() => object} deps.ownCard - { name, description, live: null | { title, room, since } }
  * @param {(req: import('http').IncomingMessage) => string} deps.baseUrl
  * @param {(req: import('http').IncomingMessage) => string} deps.clientIp
  */
-export function createNetwork({ dir, mayBeCarried, checkKey, ownCard, baseUrl, clientIp }) {
+export function createNetwork({ dir, identity, mayBeCarried, checkKey, ownCard, baseUrl, clientIp }) {
   const file = path.join(dir, 'friends.json');
-  const identity = loadIdentity(dir);
   const seen = new Map(); // url -> { status, card }
   let friends = [];       // { url, carry, key }
   let writing = Promise.resolve();

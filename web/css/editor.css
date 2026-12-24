@@ -982,6 +982,10 @@
   gap: var(--space-3);
 }
 
+.published-box a {
+  color: var(--signal-amber-bright);
+}
+
 .published-actions {
   display: flex;
   justify-content: flex-end;
@@ -1104,4 +1108,20 @@
   .editor-inspector {
     padding: var(--space-3);
   }
+}
+
+/* Video clips */
+.moments-list { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.moments-list li { display: flex; align-items: center; gap: var(--space-2); }
+.moments-list li > div { flex: 1; min-width: 0; }
+.moment-title { font-weight: 600; }
+.clip-body { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: var(--space-5); }
+.clip-picture { width: 100%; height: auto; aspect-ratio: 9 / 16; border-radius: var(--radius-md); background: url("../img/table/tall/still.webp") center / cover; }
+.clip-side, .clip-actions { display: flex; flex-direction: column; gap: var(--space-4); }
+.clip-progress { width: 100%; accent-color: var(--signal-amber); }
+.clip-progress[hidden], .clip-actions [hidden] { display: none; }
+
+@media (max-width: 520px) {
+  .clip-body { grid-template-columns: 1fr; }
+  .clip-picture { width: 45%; margin: 0 auto; }
 }

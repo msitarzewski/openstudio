@@ -7,12 +7,14 @@
  *
  * Remote person:
  *   source -> gate (mute) -> fader -> analyser -> compressor -> PROGRAM
- *                |                                    '------> MONITOR
+ *                |                                    '-> seat (left to right) -> MONITOR
  *                '-> isolated recording
  * Me:
  *   mic -> gate (mute) -> SEND (what other people receive)
  *             |-> fader -> analyser -> compressor -> PROGRAM (never MONITOR)
  *             '-> isolated recording
+ * An AI voice at the table:
+ *   its sentences -> the same strip as a remote person. Every browser plays them itself.
  * Sound clips I play:
  *   clip -> SEND, PROGRAM and MONITOR
  *
@@ -31,6 +33,7 @@ export class AudioGraph extends EventTarget {
     this.audioContext = null;
     this.programBus = null;
     this.monitor = null;
+    this._ramps = new WeakMap();
     this.send = null;
     this.clipBus = null;
     this.local = null;
@@ -52,6 +55,11 @@ export class AudioGraph extends EventTarget {
     this.clipBus.gain.value = 0.8;
     this.clipBus.connect(this.send);
     this.clipBus.connect(this.monitor);
+    // A panner makes a voice in the middle 3 dB softer on each side. Give that back,
+    // so that voices and sound clips are as loud here as on air.
+    this.seats = this.audioContext.createGain();
+    this.seats.gain.value = Math.SQRT2;
+    this.seats.connect(this.monitor);
     this.programBus.connectParticipant(this.clipBus, 'clips');
   }
 
@@ -89,13 +97,51 @@ export class AudioGraph extends EventTarget {
       return;
     }
 
-    const nodes = this._createStrip(mediaStream);
-    this.programBus.connectParticipant(nodes.compressor, peerId);
-    nodes.compressor.connect(this.monitor);
+    this._keepAlive(this._seat(peerId, mediaStream));
+  }
 
-    this._keepAlive(nodes);
+  /** An AI voice: no connection and no microphone, only clips. See playVoice(). */
+  addVoice(peerId) {
+    if (!this.participantNodes.has(peerId)) this._seat(peerId, null);
+  }
+
+  /**
+   * Say one sentence from the AI's seat.
+   * @param {string} peerId
+   * @param {AudioBuffer} buffer
+   * @returns {AudioBufferSourceNode|null} null when that seat is empty
+   */
+  playVoice(peerId, buffer) {
+    const nodes = this.participantNodes.get(peerId);
+    if (!nodes) return null;
+    const clip = this.audioContext.createBufferSource();
+    clip.buffer = buffer;
+    clip.connect(nodes.source);
+    clip.start();
+    return clip;
+  }
+
+  /**
+   * Hear someone from where they sit. Only my headphones: the show itself stays centred.
+   * @param {string} peerId
+   * @param {number} pan - -1 left to 1 right
+   */
+  setSeat(peerId, pan) {
+    const seat = this.participantNodes.get(peerId)?.seat;
+    if (seat) this._ramp(seat.pan, pan);
+  }
+
+  _seat(peerId, mediaStream) {
+    const nodes = this._createStrip(mediaStream);
+    nodes.seat = this.audioContext.createStereoPanner();
+    nodes.seat.channelCount = 1; // one place at the table, whatever the microphone sends
+    nodes.seat.channelCountMode = 'explicit';
+    this.programBus.connectParticipant(nodes.compressor, peerId);
+    nodes.compressor.connect(nodes.seat);
+    nodes.seat.connect(this.seats);
     this.participantNodes.set(peerId, nodes);
     this.dispatchEvent(new CustomEvent('participant-added', { detail: { peerId } }));
+    return nodes;
   }
 
   removeParticipant(peerId) {
@@ -172,7 +218,7 @@ export class AudioGraph extends EventTarget {
 
   _createStrip(mediaStream) {
     const ctx = this.audioContext;
-    const source = ctx.createMediaStreamSource(mediaStream);
+    const source = mediaStream ? ctx.createMediaStreamSource(mediaStream) : ctx.createGain();
     const gate = ctx.createGain();
     const gain = ctx.createGain();
     const recording = ctx.createMediaStreamDestination();
@@ -212,7 +258,7 @@ export class AudioGraph extends EventTarget {
   }
 
   _destroyStrip(nodes) {
-    for (const key of ['source', 'gate', 'gain', 'analyser', 'compressor']) nodes[key].disconnect();
+    for (const key of ['source', 'gate', 'gain', 'analyser', 'compressor', 'seat']) nodes[key]?.disconnect();
     if (nodes.keepAlive) {
       nodes.keepAlive.pause();
       nodes.keepAlive.srcObject = null;
@@ -221,8 +267,12 @@ export class AudioGraph extends EventTarget {
 
   _ramp(param, value) {
     const now = this.audioContext.currentTime;
+    // Not every browser says where a ramp is now, so work it out
+    const { from, to, at } = this._ramps.get(param) || { from: param.value, to: param.value, at: -Infinity };
+    const current = to + (from - to) * Math.max(0, 1 - (now - at) / RAMP_SECONDS);
+    this._ramps.set(param, { from: current, to: value, at: now });
     param.cancelScheduledValues(now);
-    param.setValueAtTime(param.value, now);
+    param.setValueAtTime(current, now);
     param.linearRampToValueAtTime(value, now + RAMP_SECONDS);
   }
 
