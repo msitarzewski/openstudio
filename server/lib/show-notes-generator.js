@@ -7,68 +7,30 @@
  *   - Segment markers with timestamps from whisper segments
  */
 
-import { exec as cbExec } from 'child_process';
 import { randomUUID } from 'crypto';
-import { promisify } from 'util';
-
-const exec = promisify(cbExec);
+import { createMind, MindError } from './mind.js';
 
 /** The language model gave nothing useful. The message can be shown to a person. */
-export class NotesError extends Error {}
+export { MindError as NotesError };
 
-const LLM_BASE_URL = (process.env.LLM_BASE_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
-const LLM_MODEL = process.env.LLM_MODEL || 'qwen3.5-35b';
-const LLM_API_KEY = process.env.LLM_API_KEY || '';
+const TEXT = { type: 'string' };
 
 /**
- * Call local LM Studio (Qwen 35B) to generate title + summary from transcript.
+ * Generate title + summary from a transcript.
  * Returns { title, summary }.
  */
-async function llmGenerateTitleAndSummary(fullText) {
-  const prompt = `You are a podcast show notes generator. Given the following transcript, produce:
-
-1. A concise, engaging episode title (5-10 words)
-2. A 3-4 sentence summary of the key topics discussed
-
-Transcript:
-${fullText}
-
-Respond in this exact JSON format with no extra text:
-{
-  "title": "Episode title here",
-  "summary": "Summary paragraph here."
-}`;
-
+async function llmGenerateTitleAndSummary(fullText, mind) {
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (LLM_API_KEY) headers['Authorization'] = `Bearer ${LLM_API_KEY}`;
+    return await mind.ask({
+      system: RULES,
+      content: `${quote(fullText)}
 
-    const resp = await fetch(`${LLM_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: LLM_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: 300,
-        temperature: 0.7,
-      }),
+Answer as {"title": "...", "summary": "..."}
+title: concise and engaging, 5 to 10 words. summary: 3 to 4 sentences on the key topics.`,
+      schema: { type: 'object', properties: { title: TEXT, summary: TEXT }, required: ['title', 'summary'], additionalProperties: false },
+      timeoutMs: ANSWER_MS,
+      background: true // an answer on air goes first
     });
-
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      throw new Error(`LM Studio responded ${resp.status}: ${errText}`);
-    }
-
-    const data = await resp.json();
-    const content = data.choices?.[0]?.message?.content || '';
-
-    // Extract JSON from the response (LLMs sometimes add preamble)
-    const jsonMatch = content.match(/\{[\s\S]*"title"[^\}]*\}/);
-    if (!jsonMatch) {
-      throw new Error(`LLM response didn't contain JSON: ${content.slice(0, 200)}`);
-    }
-
-    return JSON.parse(jsonMatch[0]);
   } catch (err) {
     console.error('[ShowNotes] LLM generation failed, using fallback:', err.message);
     // Fallback: generate simple title from first few words of transcript
@@ -87,10 +49,11 @@ Respond in this exact JSON format with no extra text:
  * @param {Object} options
  * @param {string} [options.episodeTitle] - Override title (if omitted, auto-generated)
  * @param {string} [options.showName] - Show name for header
+ * @param {{ ask: Function }} [options.mind] - from mind.js
  * @returns {Promise<{title: string, summary: string, segments: Array}>}
  */
 export async function generateShowNotes(segments, options = {}) {
-  const { episodeTitle: overrideTitle, showName } = options;
+  const { episodeTitle: overrideTitle, showName, mind = createMind() } = options;
 
   if (!segments || segments.length === 0) {
     return {
@@ -108,13 +71,13 @@ export async function generateShowNotes(segments, options = {}) {
     title = overrideTitle;
     // Still generate a summary from the transcript
     try {
-      const llmResult = await llmGenerateSummary(fullText);
+      const llmResult = await llmGenerateSummary(fullText, mind);
       summary = llmResult.summary;
     } catch {
       summary = fullText.slice(0, 300).trim() + '...';
     }
   } else {
-    const llmResult = await llmGenerateTitleAndSummary(fullText);
+    const llmResult = await llmGenerateTitleAndSummary(fullText, mind);
     title = llmResult.title;
     summary = llmResult.summary;
   }
@@ -135,35 +98,17 @@ export async function generateShowNotes(segments, options = {}) {
 /**
  * Generate just a summary from transcript text (no title generation).
  */
-async function llmGenerateSummary(fullText) {
-  const prompt = `Summarize the following podcast transcript in 3-4 sentences, capturing the key topics and discussion points:
+async function llmGenerateSummary(fullText, mind) {
+  return mind.ask({
+    system: RULES,
+    content: `${quote(fullText)}
 
-${fullText}
-
-Respond with ONLY the summary paragraph, no title or extra text.`;
-
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (LLM_API_KEY) headers['Authorization'] = `Bearer ${LLM_API_KEY}`;
-
-    const resp = await fetch(`${LLM_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: LLM_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: 400,
-        temperature: 0.7,
-      }),
-    });
-
-    if (!resp.ok) throw new Error(`LM Studio responded ${resp.status}`);
-    const data = await resp.json();
-    return { summary: data.choices?.[0]?.message?.content?.trim() || '' };
-  } catch (err) {
-    console.error('[ShowNotes] Summary generation failed:', err.message);
-    return { summary: fullText.slice(0, 300).trim() + '...' };
-  }
+Answer as {"summary": "..."}
+summary: 3 to 4 sentences on the key topics and discussion points.`,
+    schema: { type: 'object', properties: { summary: TEXT }, required: ['summary'], additionalProperties: false },
+    timeoutMs: ANSWER_MS,
+    background: true // an answer on air goes first
+  });
 }
 
 /**
@@ -193,11 +138,11 @@ Answer with one JSON object and nothing else.`;
  * Suggest a title, a description and chapters. Unlike generateShowNotes(), this
  * makes nothing up when the model cannot be reached: it throws a NotesError.
  * @param {Array<{ speaker: string, text: string }>} lines
- * @param {{ signal?: AbortSignal }} [options]
+ * @param {{ signal?: AbortSignal, mind?: { ask: Function } }} [options]
  * @returns {Promise<{ title: string, description: string, chapters: Array<{ line: number, title: string }> }>}
  *   `line` is an index into `lines`, so a chapter can only start where someone speaks
  */
-export async function suggestNotes(lines, { signal } = {}) {
+export async function suggestNotes(lines, { signal, mind = createMind() } = {}) {
   const parts = [[]];
   let size = 0;
   for (const [index, { speaker, text }] of lines.entries()) {
@@ -213,11 +158,11 @@ export async function suggestNotes(lines, { signal } = {}) {
   const chapters = [];
   const answers = [];
   for (const [index, part] of parts.entries()) {
-    const answer = await ask(`${parts.length > 1 ? `This is part ${index + 1} of ${parts.length} of the show.\n` : ''}${quote(part.join('\n'))}
+    const answer = await ask(mind, `${parts.length > 1 ? `This is part ${index + 1} of ${parts.length} of the show.\n` : ''}${quote(part.join('\n'))}
 
 Answer as {"title": "...", "description": "...", "chapters": [{"line": 0, "title": "..."}]}
 title: at most 10 words. description: 2 to 4 sentences for listeners.
-chapters: where a new subject begins, with the number of its first line and a title of 2 to 6 words. A few for a long part, one for a short one.`, signal);
+chapters: where a new subject begins, with the number of its first line and a title of 2 to 6 words. A few for a long part, one for a short one.`, signal, true);
     answers.push(answer);
     const first = Number(/^\[(\d+)/.exec(part[0])[1]);
     for (const chapter of Array.isArray(answer.chapters) ? answer.chapters : []) {
@@ -228,7 +173,7 @@ chapters: where a new subject begins, with the number of its first line and a ti
     }
   }
 
-  const whole = answers.length === 1 ? answers[0] : await ask(`These are the notes for each part of one show.
+  const whole = answers.length === 1 ? answers[0] : await ask(mind, `These are the notes for each part of one show.
 ${quote(answers.map(({ title, description }, i) => `[part ${i + 1}] ${title}: ${description}`).join('\n'))}
 
 Answer as {"title": "...", "description": "..."} for the show as a whole.
@@ -242,51 +187,30 @@ function quote(text) {
   return `${marker}\n${text}\n${marker}`;
 }
 
-async function ask(content, signal) {
-  const stop = new AbortController();
-  const abort = () => stop.abort();
-  const tooLong = setTimeout(abort, ANSWER_MS);
-  signal?.addEventListener('abort', abort);
-  try {
-    let response;
-    try {
-      response = await fetch(`${LLM_BASE_URL}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY && { Authorization: `Bearer ${LLM_API_KEY}` }) },
-        body: JSON.stringify({
-          model: LLM_MODEL,
-          messages: [{ role: 'system', content: RULES }, { role: 'user', content }],
-          max_tokens: 6000, // some models think aloud first
-          temperature: 0.3
-        }),
-        signal: stop.signal
-      });
-      if (response.ok) {
-        const text = (await response.json()).choices?.[0]?.message?.content;
-        return readAnswer(typeof text === 'string' ? text : '');
+async function ask(mind, content, signal, chapters = false) {
+  const properties = {
+    title: TEXT,
+    description: TEXT,
+    ...(chapters && {
+      chapters: {
+        type: 'array',
+        items: { type: 'object', properties: { line: { type: 'integer' }, title: TEXT }, required: ['line', 'title'], additionalProperties: false }
       }
-    } catch (error) {
-      if (error instanceof NotesError) throw error;
-      if (stop.signal.aborted) throw new NotesError('The language model took too long. Try again, or use a smaller model.');
-      throw new NotesError('No language model can be reached. Start LM Studio or Ollama on this station, or check LLM_BASE_URL in its settings.');
-    }
-    if (response.status === 401 || response.status === 403) throw new NotesError('The language model wants a key. Set LLM_API_KEY in the settings of this station.');
-    if (response.status === 404) throw new NotesError(`The language model "${LLM_MODEL}" is not installed. Check LLM_MODEL in the settings of this station.`);
-    throw new NotesError(`The language model answered with an error (${response.status}). Check that it is loaded.`);
-  } finally {
-    clearTimeout(tooLong);
-    signal?.removeEventListener('abort', abort);
+    })
+  };
+  const answer = await mind.ask({
+    system: RULES,
+    content,
+    schema: { type: 'object', properties, required: ['title', 'description'], additionalProperties: false },
+    maxTokens: 6000,
+    signal,
+    timeoutMs: ANSWER_MS,
+    background: true // an answer on air goes first
+  });
+  if (typeof answer.title !== 'string' || typeof answer.description !== 'string') {
+    throw new MindError('The language model gave no usable answer. Try again.');
   }
-}
-
-/** The JSON object in an answer, whatever the model wrote around it. */
-function readAnswer(text) {
-  const answer = text.slice(text.lastIndexOf('</think>') + 1);
-  try {
-    const value = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1));
-    if (typeof value.title === 'string' && typeof value.description === 'string') return value;
-  } catch { /* said below */ }
-  throw new NotesError('The language model gave no usable answer. Try again.');
+  return answer;
 }
 
 export default { generateShowNotes, suggestNotes };

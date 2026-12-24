@@ -8,7 +8,7 @@
  */
 
 import { clear, el } from './dom.js';
-import { createConfirmDialog, createCrewAccessDialog, createInviteDialog } from './dialogs.js';
+import { createConfirmDialog, createCrewAccessDialog, createInviteDialog, createVoiceDialog } from './dialogs.js';
 import { createScheduleDialog } from './schedule.js';
 import { createLobbyView } from './lobby.js';
 import { createStageView } from './stage.js';
@@ -79,6 +79,7 @@ export function mountStudioApp(studio, root) {
   const confirmDialog = createConfirmDialog();
   const inviteDialog = createInviteDialog({ studio, announce, onError: showError });
   const crewAccessDialog = createCrewAccessDialog({ studio, announce, onError: showError });
+  const voiceDialog = createVoiceDialog({ studio, announce });
   const scheduleDialog = createScheduleDialog({ announce });
 
   const lobbyView = createLobbyView({
@@ -96,6 +97,10 @@ export function mountStudioApp(studio, root) {
     onAddCrewAgent: () => {
       crewSheetOpen = false;
       crewAccessDialog.open();
+    },
+    onSeatVoice: () => {
+      crewSheetOpen = false;
+      voiceDialog.open();
     },
     onError: showError,
   });
@@ -131,6 +136,7 @@ export function mountStudioApp(studio, root) {
     text: 'Dismiss',
     onclick: () => {
       localError = '';
+      if (studio.state.error?.code === 'voice') studio.clearError();
       render();
     },
   });
@@ -140,12 +146,35 @@ export function mountStudioApp(studio, root) {
     hidden: true,
   }, [studioAlertText, studioAlertDismiss]);
 
+  // What was just done by voice, for a few seconds
+  const directionText = el('span');
+  const directionUndo = el('button', { type: 'button', className: 'btn btn-sm', text: 'Undo' });
+  const directionBanner = el('div', { className: 'direction', hidden: true }, [directionText, directionUndo]);
+  let directionShown = null;
+  let directionTimer = null;
+  function renderDirection(direction) {
+    if (!direction || direction.id === directionShown) return;
+    directionShown = direction.id;
+    directionBanner.hidden = false;
+    directionText.textContent = direction.text;
+    announce(direction.text);
+    directionUndo.hidden = !direction.undo;
+    directionUndo.onclick = () => {
+      directionBanner.hidden = true;
+      Promise.resolve(direction.undo()).catch((err) => showError(err.message));
+    };
+    clearTimeout(directionTimer);
+    directionTimer = setTimeout(() => { directionBanner.hidden = true; }, 7000);
+  }
+
   // Persistent studio shell container
   const studioBodyEl = el('div', { className: 'studio-body' }, [
     el('main', { className: 'studio-main', id: 'main-content' }, [
       studioAlertBanner,
       crewView.urgentBannerElement,
       stageView.greenroomElement,
+      directionBanner,
+      stageView.wordsElement,
       stageView.stageElement,
     ]),
     crewView.railElement,
@@ -163,6 +192,7 @@ export function mountStudioApp(studio, root) {
   document.body.appendChild(confirmDialog.element);
   document.body.appendChild(inviteDialog.element);
   document.body.appendChild(crewAccessDialog.element);
+  document.body.appendChild(voiceDialog.element);
   document.body.appendChild(scheduleDialog.element);
 
   function trackAnnouncements(state) {
@@ -233,6 +263,7 @@ export function mountStudioApp(studio, root) {
       controlsView.closePopovers();
       inviteDialog.close();
       crewAccessDialog.close();
+      voiceDialog.close();
       scheduleDialog.close();
       clear(root);
       if (nextScreen === 'studio') {
@@ -255,12 +286,13 @@ export function mountStudioApp(studio, root) {
       const alertMsg = localError || state.error?.message || serverMsg;
       studioAlertBanner.hidden = !alertMsg;
       studioAlertText.textContent = alertMsg;
-      studioAlertDismiss.hidden = !localError;
+      studioAlertDismiss.hidden = !localError && state.error?.code !== 'voice';
 
       stageView.render(state);
       controlsView.render(state, { crewOpen: crewSheetOpen });
       crewView.render(state, { sheetOpen: crewSheetOpen });
       inviteDialog.update(state);
+      renderDirection(state.direction);
       trackAnnouncements(state);
     } else if (nextScreen === 'ended') {
       endedView.render(state, {
@@ -305,13 +337,15 @@ export function mountStudioApp(studio, root) {
   const onKeyDown = (e) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
-    if (confirmDialog.element.open || inviteDialog.element.open || crewAccessDialog.element.open || scheduleDialog.element.open) return;
+    if (confirmDialog.element.open || inviteDialog.element.open || crewAccessDialog.element.open || voiceDialog.element.open || scheduleDialog.element.open) return;
 
     const state = studio.state;
     if (!state) return;
 
     if (e.key === 'Escape') {
-      if (controlsView.hasOpenPopover()) {
+      if (stageView.closeControls()) {
+        e.preventDefault();
+      } else if (controlsView.hasOpenPopover()) {
         controlsView.closePopovers();
         e.preventDefault();
       } else if (crewSheetOpen) {
@@ -329,6 +363,13 @@ export function mountStudioApp(studio, root) {
       Promise.resolve(studio.toggleMute()).catch((err) => {
         showError(err?.message || 'Could not change mute state.');
       });
+      return;
+    }
+
+    // H silences the AI voice at once
+    if ((e.key === 'h' || e.key === 'H') && state.voice && (state.me?.role === 'host' || state.me?.role === 'ops')) {
+      e.preventDefault();
+      studio.hushVoice().catch((err) => showError(err.message));
       return;
     }
 
@@ -390,11 +431,13 @@ export function mountStudioApp(studio, root) {
       document.removeEventListener('pointerdown', onPointerDown);
       clearInterval(tickInterval);
       clearTimeout(localErrorTimer);
+      clearTimeout(directionTimer);
       clearTimeout(politeTimer);
       clearTimeout(assertiveTimer);
       confirmDialog.element.remove();
       inviteDialog.element.remove();
       crewAccessDialog.element.remove();
+      voiceDialog.element.remove();
       scheduleDialog.element.remove();
     },
   };

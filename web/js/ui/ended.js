@@ -185,7 +185,7 @@ export function createEndedView({ studio, onGoLiveAgain, onError }) {
       const hasMultipleOrZip = tracks.length > 1 || tracks.some((t) => t.quality === 'zip');
       downloadAllBtn.hidden = !hasMultipleOrZip;
       for (const track of tracks) {
-        const trackName = track.name || 'Track';
+        const trackName = `${track.name || 'Track'}${track.ai ? ' (AI voice)' : ''}`;
         const q = qualityCopy(track.quality);
         const sizeText = typeof track.size === 'number' ? formatBytes(track.size) : 'Ready';
         const metaChildren = [el('span', { className: 'track-size', text: sizeText })];

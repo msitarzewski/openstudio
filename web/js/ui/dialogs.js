@@ -501,6 +501,66 @@ export function createInviteDialog({ studio, announce, onError }) {
   return { element: dialog, open, close, update };
 }
 
+/** Give an AI voice a chair at the table. */
+export function createVoiceDialog({ studio, announce }) {
+  const name = el('input', { type: 'text', className: 'input', id: 'voice-name', maxlength: '40', autocomplete: 'off', required: true, value: 'Juno' });
+  const about = el('textarea', {
+    className: 'input', id: 'voice-about', rows: '4', maxlength: '2000',
+    placeholder: 'For example: our guest is a beekeeper from Austin. Her book came out in May 2026.',
+  });
+  const voices = el('div', { className: 'voice-choices', role: 'radiogroup', 'aria-label': 'Voice' },
+    ['Delia', 'Russell', 'Maeve', 'Micah'].map((voice, i) => el('label', { className: 'voice-choice' }, [
+      el('input', { type: 'radio', name: 'voice', value: voice, ...(i === 2 && { checked: true }) }),
+      el('span', { text: voice }),
+    ])));
+  const problem = el('p', { className: 'voice-problem', role: 'alert', hidden: true });
+  const submit = el('button', { type: 'submit', className: 'btn btn-primary' }, [el('span', { text: 'Give it a seat' })]);
+  const closeBtn = el('button', { type: 'button', className: 'dialog-close', 'aria-label': 'Close', onclick: () => dialog.close() }, [icon('close')]);
+  const form = el('form', { className: 'dialog-inner' }, [
+    el('div', { className: 'dialog-header' }, [el('h2', { className: 'dialog-title', id: 'voice-title', text: 'Seat an AI voice' }), closeBtn]),
+    el('div', { className: 'dialog-body' }, [
+      el('p', { className: 'invite-section-desc', text: 'It listens to the show and answers when someone says its name. Everyone sees and hears that it is an AI. Talk over it and it stops.' }),
+      el('div', { className: 'field' }, [el('label', { className: 'field-label', for: 'voice-name', text: 'Name' }), name]),
+      el('div', { className: 'field' }, [el('span', { className: 'field-label', text: 'Voice' }), voices]),
+      el('div', { className: 'field' }, [
+        el('label', { className: 'field-label', for: 'voice-about', text: 'What it should know (optional)' }), about,
+        el('p', { className: 'invite-section-desc', text: 'It states only facts it finds here or hears on the show. Otherwise it says it does not know.' }),
+      ]),
+      problem,
+    ]),
+    el('div', { className: 'dialog-footer' }, [submit]),
+  ]);
+  const dialog = el('dialog', { className: 'studio-dialog', 'aria-labelledby': 'voice-title' }, [form]);
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    problem.hidden = true;
+    submit.disabled = true;
+    try {
+      const { value: voice } = form.querySelector('input[name="voice"]:checked');
+      await studio.seatVoice({ name: name.value.trim(), voice, about: about.value.trim() });
+      announce(`${name.value.trim()}, an AI voice, is at the table.`);
+      dialog.close();
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+
+  return {
+    element: dialog,
+    open() {
+      problem.hidden = true;
+      dialog.showModal();
+      name.select();
+    },
+    close: () => dialog.open && dialog.close(),
+  };
+}
+
 export function createCrewAccessDialog({ studio, announce, onError }) {
   const closeBtn = el('button', {
     type: 'button',

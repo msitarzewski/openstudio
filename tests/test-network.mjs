@@ -28,7 +28,7 @@ async function open({ name, mayBeCarried = false, dir = mkdtempSync(path.join(os
     baseUrl: () => self.url, clientIp: () => 'owner', carried: () => network.carried()
   });
   network = createNetwork({
-    dir, mayBeCarried, checkKey: station.checkKey, ownCard: () => ({ name, description: '', live: station.ownLive() }),
+    dir, identity: loadIdentity(dir), mayBeCarried, checkKey: station.checkKey, ownCard: () => ({ name, description: '', live: station.ownLive() }),
     baseUrl: () => self.url, clientIp: () => 'owner'
   });
   const server = http.createServer((req, res) => {

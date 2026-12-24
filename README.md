@@ -45,6 +45,13 @@ Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker
 - Faders and mutes that hold for everyone, sound clips, co-hosts, and up to about 15 people.
 - **It survives real life.** Reload the page, lose the connection, or restart the server in the middle of a show: people keep talking and the show picks itself up.
 
+**A table, not a mixing desk**
+- Everyone has a seat in a real room, and you hear them from where they sit. The lamp above whoever speaks lights up. Your listeners get the normal, centred mix.
+- **Direct it by voice.** Say "Studio, bring Micah in", "Studio, turn Russell down" or "Studio, hush", and undo it with one click. These are fixed orders, only for hosts, and never for going on or off air. They work while the studio writes along: with an AI voice at the table, the producer's notes, or a listener reading captions.
+- **A producer that listens.** It keeps the running order, the questions nobody answered yet, a good next question and the moments worth a clip. Only the hosts see it.
+- **An AI voice, if you want one.** It has a seat, a name and your notes. It speaks when someone speaks to it, says "I don't know" when it should, and stops the moment you talk over it. It is a ring of blue light and never a face, and it is marked as an AI everywhere: at the table, in captions, transcripts and clips.
+- **Listeners take part.** They send the hosts a question from the player, and read the captions in their own language where the browser can translate.
+
 **Recordings worth keeping**
 - Every guest is recorded **in their own browser**, before the internet can damage the sound, and sent to your station in the background. A closed laptop or a crash loses nothing: the rest arrives when that browser comes back.
 - Download everyone as separate tracks, already lined up.
@@ -52,6 +59,8 @@ Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker
 **Edit the audio by editing the text**
 - After the show, read it. Delete a sentence and it is gone from the audio. Take out the ums, shorten long pauses, add chapters. Nothing is ever destroyed.
 - One button makes a finished MP3 at podcast loudness, with chapters. One more publishes it to **your own podcast feed**, `/podcast.xml`.
+- **Clips for your phone's feed.** Select some words, or take a moment the producer noted, and get a tall video of the table with the words on screen. It is made in your browser.
+- **A signed record of the AI voices.** Every published episode comes with a statement, signed by your station, that names each voice the studio's AI spoke with. Anyone can check that it belongs to that MP3.
 
 **A station, not only a studio**
 - One address for your audience that never changes: `/listen.html`. It carries your live show, and between shows it replays your episodes, in step for everyone who tunes in.
@@ -72,7 +81,8 @@ Prefer a container? `docker build -t openstudio -f server/Dockerfile . && docker
 |---|---|
 | Lined-up tracks, finished episodes | `ffmpeg` (`brew install ffmpeg`, `apt install ffmpeg`) |
 | Transcripts, editing by text | `./setup-ai.sh`: builds [whisper.cpp](https://github.com/ggerganov/whisper.cpp) and downloads a model (about 1.5 GB) |
-| Suggested titles, summaries and chapters | any OpenAI-compatible model; LM Studio or Ollama on your own machine by default |
+| The producer, and suggested titles, summaries and chapters | any OpenAI-compatible model; LM Studio or Ollama on your own machine by default. The producer also needs transcripts |
+| An AI voice at the table | the same, and a speech program: Phonon (`ptts`) on your own machine, or a server with the OpenAI speech API |
 | Guests behind strict company networks | a TURN server, set in `station-manifest.json` |
 | An existing Icecast | `ICECAST_ENABLED=1` |
 
@@ -124,7 +134,7 @@ For detailed architecture documentation, see [docs/ARCHITECTURE-IMPLEMENTATION.m
 - [x] **0.2.1** — Security hardening: JWT room tokens, rate limiting, CORS, RBAC
 - [x] **0.3** — Power Move: Whisper.cpp transcription, audio cleaning pipeline, Clean/Raw export, self-hosted fonts
 - [x] **0.3.1** — MP3 export fix, single-zip bundle download, configurable LLM endpoint
-- [ ] **Next** — one-click live, green room, local recordings, text-based editing, podcast feed, permanent station address, AI crew, live captions, station identities (Ed25519) and friends
+- [ ] **Next** — one-click live, green room, local recordings, text-based editing, podcast feed, permanent station address, AI crew, live captions, station identities (Ed25519) and friends, the table, AI voices, direction by voice, video clips
 - [ ] **Later** — finding stations beyond your friends, an SFU for rooms of 25+
 
 ## Development
@@ -148,6 +158,9 @@ See [docs/vision.md](docs/vision.md) for the full project vision and philosophy.
 
 Honest about what's there and what isn't:
 
+- **AI voices speak English only** for now, and can still be wrong. Give them notes about what they should know.
+- **The signed record knows only the studio's own AI voices.** Somebody who sends a synthetic voice through their microphone is listed as a person.
+- **Video clips are made at playing speed**, with the page in view: a one-minute clip takes a minute.
 - **Mesh scale ceiling** — WebRTC mesh tops out around 15 participants. Larger rooms need an SFU.
 
 ## Contributing

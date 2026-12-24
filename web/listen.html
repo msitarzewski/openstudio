@@ -68,6 +68,8 @@
           aria-pressed="false"
           aria-label="Turn on live captions"
         >CC</button>
+        <label class="sr-only" for="cc-language">Language of the captions</label>
+        <select class="input listen-language" id="cc-language" hidden></select>
       </div>
 
       <section
@@ -81,6 +83,15 @@
         <p class="listen-captions-status" id="captions-status" hidden></p>
         <div class="listen-captions-lines" id="captions-lines"></div>
       </section>
+
+      <form class="listen-ask" id="ask-form" hidden>
+        <label class="sr-only" for="ask-text">Ask the hosts a question</label>
+        <input class="input" id="ask-text" type="text" maxlength="280" autocomplete="off" placeholder="Ask the hosts" required>
+        <label class="sr-only" for="ask-name">Your name, if you like</label>
+        <input class="input" id="ask-name" type="text" maxlength="40" autocomplete="nickname" placeholder="Your name (optional)">
+        <button class="btn" type="submit">Send</button>
+        <p class="listen-ask-note" id="ask-note" role="status"></p>
+      </form>
 
       <div class="listen-volume">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

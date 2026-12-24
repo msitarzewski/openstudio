@@ -1,11 +1,14 @@
 /**
- * Studio Stage:
- * - Host/Co-host Green Room waiting strip
- * - Adaptive people grid (1 to 5 people + compact 6..15 people)
- * - Tactile person tiles with voice-reactive ring driven directly by 'levels'
+ * Studio stage: the table.
+ * - the room, lit by whoever speaks (table-scene.js)
+ * - a name plate at every seat; reach for one to get that person's controls
+ * - the green room strip for hosts and co-hosts
+ *
+ * The page works the same without the picture: plates are ordinary buttons in a list.
  */
 
-import { clear, el, icon, initialsFor, linkWords, roleWords } from './dom.js';
+import { clear, el, icon, linkWords, redraw, roleWords } from './dom.js';
+import { createTableScene } from './table-scene.js';
 
 export function createStageView({ studio, confirmDialog, onError }) {
   const greenroomList = el('div', { className: 'greenroom-list' });
@@ -14,261 +17,189 @@ export function createStageView({ studio, confirmDialog, onError }) {
     'aria-label': 'People waiting in the green room',
     hidden: true,
   }, [
-    el('div', { className: 'greenroom-header' }, [
-      el('span', { text: 'Green room' }),
-    ]),
+    el('div', { className: 'greenroom-header' }, [el('span', { text: 'Green room' })]),
     greenroomList,
   ]);
 
-  const grid = el('div', {
-    className: 'stage-grid',
-    role: 'list',
-    'aria-label': 'People in the studio',
-  });
+  const scene = createTableScene({ onLayout: () => placeAll() });
+  const seated = el('ul', { className: 'table-seats', 'aria-label': 'People at the table' });
+  const standing = el('ul', { className: 'table-standing', 'aria-label': 'Also in the studio', hidden: true });
+  // What the AI voice is saying, readable for whoever cannot hear it
+  const wordsWho = el('strong');
+  const wordsText = el('span');
+  const words = el('p', { className: 'table-words', hidden: true }, [wordsWho, wordsText]);
+  const stageWrap = el('section', { className: 'stage-wrap', 'aria-label': 'Studio' }, [
+    scene.element, seated, standing,
+  ]);
 
-  const stageWrap = el('section', {
-    className: 'stage-wrap',
-    'aria-label': 'Studio stage',
-  }, [grid]);
-
-  // Cache of rendered person tiles keyed by peerId (preserves focus, slider drag, and avoids re-render)
-  const tiles = new Map();
+  const plates = new Map(); // peerId -> plate
+  let openPeerId = null;
   let draggingPeerId = null;
+  let canOperate = false;
 
-  function createTile(person, canOperate) {
-    const ringEl = el('div', { className: 'person-voice-ring', 'aria-hidden': 'true' });
-    const avatarEl = el('div', { className: 'person-avatar', 'aria-hidden': 'true' });
-    const nameEl = el('span', { className: 'person-name' });
-    const youEl = el('span', { className: 'person-badge', text: 'You', hidden: true });
-    const roleEl = el('span', { className: 'person-badge' });
-
-    const muteStateEl = el('span', { className: 'person-mute-state' });
-    const linkDotEl = el('span', { className: 'link-dot', 'aria-hidden': 'true' });
-    const linkTextEl = el('span');
-    const linkStateEl = el('span', { className: 'person-link-state' }, [linkDotEl, linkTextEl]);
-
-    const tileEl = el('article', {
-      className: 'person-tile',
-      role: 'listitem',
-      dataset: { peerId: person.peerId, speaking: 'false' },
-    }, [
-      el('div', { className: 'person-head' }, [
-        el('div', { className: 'person-ring-wrap' }, [ringEl, avatarEl]),
-        el('div', { className: 'person-identity' }, [
-          el('div', { className: 'person-name-row' }, [nameEl, youEl, roleEl]),
-          el('div', { className: 'person-meta' }, [muteStateEl, linkStateEl]),
-        ]),
-      ]),
-    ]);
-
-    const refs = {
-      tileEl,
-      avatarEl,
-      nameEl,
-      youEl,
-      roleEl,
-      muteStateEl,
-      linkStateEl,
-      linkTextEl,
-      controlsEl: null,
-      gainSlider: null,
-      gainValueEl: null,
-      muteBtn: null,
-      removeBtn: null,
-      hasControls: false,
-      lastPerson: person,
-    };
-
-    if (canOperate) {
-      attachControls(refs);
+  /** Run something the studio may refuse, and show why. */
+  async function attempt(action, otherwise) {
+    try {
+      await action();
+    } catch (err) {
+      onError(err.message || otherwise);
     }
-
-    return refs;
   }
 
-  function attachControls(refs) {
-    if (refs.hasControls) return;
+  function toggle(peerId) {
+    openPeerId = openPeerId === peerId ? null : peerId;
+    for (const plate of plates.values()) showControls(plate);
+    if (openPeerId) plates.get(peerId).controls.querySelector('input, button:not([hidden])')?.focus();
+  }
 
-    const gainValueEl = el('span', { className: 'person-gain-value', text: '100%' });
-    const gainSlider = el('input', {
-      id: `gain-${refs.lastPerson.peerId}`,
-      type: 'range',
-      className: 'fader',
-      min: '0',
-      max: '200',
-      step: '1',
-      value: '100',
-      onpointerdown: () => {
-        draggingPeerId = refs.lastPerson.peerId;
-      },
-      onpointerup: () => {
-        if (draggingPeerId === refs.lastPerson.peerId) draggingPeerId = null;
-      },
-      onblur: () => {
-        if (draggingPeerId === refs.lastPerson.peerId) draggingPeerId = null;
-      },
+  function showControls(plate) {
+    const open = canOperate && plate.person.peerId === openPeerId;
+    plate.controls.hidden = !open;
+    plate.item.classList.toggle('is-open', open);
+    if (canOperate) plate.button.setAttribute('aria-expanded', String(open));
+    else plate.button.removeAttribute('aria-expanded');
+    if (open) keepInside(plate);
+  }
+
+  /** Controls of someone at the edge must not hang outside the picture. */
+  function keepInside(plate) {
+    plate.controls.style.setProperty('--shift', '0px');
+    const room = stageWrap.getBoundingClientRect();
+    const box = plate.controls.getBoundingClientRect();
+    const shift = Math.max(room.left + 8 - box.left, 0) + Math.min(room.right - 8 - box.right, 0);
+    plate.controls.style.setProperty('--shift', `${Math.round(shift)}px`);
+  }
+
+  function createPlate(person) {
+    const plate = { person };
+    plate.name = el('span', { className: 'plate-name' });
+    plate.role = el('span', { className: 'plate-role' });
+    plate.note = el('span', { className: 'plate-note' });
+    plate.button = el('button', {
+      type: 'button',
+      className: 'plate',
+      onclick: () => canOperate && toggle(plate.person.peerId),
+    }, [el('span', { className: 'plate-line' }, [plate.name, plate.role]), plate.note]);
+
+    plate.gainValue = el('span', { className: 'person-gain-value' });
+    const release = () => { draggingPeerId = null; };
+    plate.gain = el('input', {
+      type: 'range', className: 'fader', min: '0', max: '200', step: '1',
+      onpointerdown: () => { draggingPeerId = plate.person.peerId; },
+      onpointerup: release,
+      onpointercancel: release,
+      onblur: release,
       oninput: () => {
-        const val = Number(gainSlider.value);
-        gainValueEl.textContent = `${val}%`;
-        try {
-          studio.setPersonGain(refs.lastPerson.peerId, val);
-        } catch (err) {
-          onError(err.message || 'Could not change volume.');
-        }
+        plate.gainValue.textContent = `${plate.gain.value}%`;
+        attempt(() => studio.setPersonGain(plate.person.peerId, Number(plate.gain.value)), 'Could not change the volume.');
       },
     });
-
-    const muteBtn = el('button', {
+    plate.mute = el('button', {
       type: 'button',
       className: 'btn btn-sm person-mute-btn',
-      'aria-pressed': 'false',
-      onclick: async () => {
-        const p = refs.lastPerson;
-        try {
-          if (p.isSelf) {
-            await studio.toggleMute();
-          } else {
-            await studio.setPersonMuted(p.peerId, !p.muted);
-          }
-        } catch (err) {
-          onError(err.message || 'Could not change mute state.');
-        }
-      },
+      onclick: () => attempt(() => studio.setPersonMuted(plate.person.peerId, !plate.person.muted), 'Could not change the microphone.'),
     });
-
-    const selfMutedNote = el('span', {
-      className: 'person-self-muted-note',
-      text: 'Muted themselves',
-      hidden: true,
-    });
-
-    const removeBtn = el('button', {
+    plate.selfMuted = el('span', { className: 'person-self-muted-note', text: 'Only they can unmute' });
+    plate.remove = el('button', {
       type: 'button',
       className: 'btn btn-sm btn-ghost',
-      'aria-label': 'Remove person',
-      onclick: async () => {
-        const p = refs.lastPerson;
-        const ok = await confirmDialog.ask({
-          title: `Remove ${p.name || 'this guest'}?`,
-          message: 'They will be disconnected from the studio right away.',
-          cancelLabel: 'Keep in studio',
-          confirmLabel: 'Remove',
-          danger: true,
-        });
-        if (!ok) return;
-        try {
-          await studio.removePerson(p.peerId);
-        } catch (err) {
-          onError(err.message || 'Could not remove person.');
-        }
-      },
+      onclick: () => remove(plate.person),
     }, [icon('personRemove')]);
-
-    const controlsEl = el('div', { className: 'person-controls' }, [
-      el('div', { className: 'person-gain-row' }, [gainSlider, gainValueEl]),
-      el('div', { className: 'person-action-row' }, [muteBtn, selfMutedNote, removeBtn]),
+    plate.controls = el('div', { className: 'plate-controls', role: 'group', hidden: true }, [
+      el('div', { className: 'person-gain-row' }, [plate.gain, plate.gainValue]),
+      el('div', { className: 'person-action-row' }, [plate.mute, plate.selfMuted, plate.remove]),
     ]);
-
-    refs.controlsEl = controlsEl;
-    refs.gainSlider = gainSlider;
-    refs.gainValueEl = gainValueEl;
-    refs.muteBtn = muteBtn;
-    refs.selfMutedNote = selfMutedNote;
-    refs.removeBtn = removeBtn;
-    refs.hasControls = true;
-    refs.tileEl.appendChild(controlsEl);
+    plate.item = el('li', { className: 'seat', dataset: { peerId: person.peerId } }, [plate.button, plate.controls]);
+    plate.item.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || openPeerId !== plate.person.peerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggle(plate.person.peerId);
+      plate.button.focus();
+    });
+    return plate;
   }
 
-  function detachControls(refs) {
-    if (!refs.hasControls) return;
-    if (refs.controlsEl && refs.controlsEl.parentNode) {
-      refs.controlsEl.parentNode.removeChild(refs.controlsEl);
+  async function remove(person) {
+    if (person.role === 'ai') {
+      await attempt(() => studio.unseatVoice(), 'Could not take the AI voice off the show.');
+      return;
     }
-    refs.controlsEl = null;
-    refs.gainSlider = null;
-    refs.gainValueEl = null;
-    refs.muteBtn = null;
-    refs.selfMutedNote = null;
-    refs.removeBtn = null;
-    refs.hasControls = false;
+    const ok = await confirmDialog.ask({
+      title: `Remove ${person.name || 'this guest'}?`,
+      message: 'They will be disconnected from the studio right away.',
+      cancelLabel: 'Keep in studio',
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (ok) await attempt(() => studio.removePerson(person.peerId), 'Could not remove that person.');
   }
 
-  function updateTile(refs, person, canOperate) {
-    refs.lastPerson = person;
-    const displayName = person.name || 'Unnamed';
-
-    refs.tileEl.classList.toggle('is-muted', Boolean(person.muted));
-    refs.avatarEl.textContent = initialsFor(displayName);
-    refs.nameEl.textContent = displayName;
-    refs.youEl.hidden = !person.isSelf;
-
-    const roleLabel = roleWords(person.role);
-    refs.roleEl.textContent = roleLabel;
-    refs.roleEl.hidden = !roleLabel;
-    refs.roleEl.className = `person-badge role-${person.role || 'guest'}`;
-
-    // Plain-words mute status: distinguish self-muted vs producer-muted
-    const otherSelfMuted = !person.isSelf && Boolean(person.muted) && person.mutedBy === 'self';
-    const otherHostMuted = !person.isSelf && Boolean(person.muted) && person.mutedBy === 'producer';
+  /** What a host needs to know about someone, and nothing when all is well. */
+  function noteFor(person, voice) {
     if (person.muted) {
-      if (person.isSelf) {
-        refs.muteStateEl.textContent = person.mutedBy === 'producer' ? 'Muted by host' : 'You\u2019re muted';
-        refs.muteStateEl.className = person.mutedBy === 'producer'
-          ? 'person-mute-state is-producer-muted'
-          : 'person-mute-state is-muted';
-      } else if (otherHostMuted) {
-        refs.muteStateEl.textContent = canOperate ? 'You muted them' : 'Muted by host';
-        refs.muteStateEl.className = 'person-mute-state is-producer-muted';
-      } else {
-        refs.muteStateEl.textContent = 'Muted themselves';
-        refs.muteStateEl.className = 'person-mute-state is-muted';
-      }
-      refs.tileEl.dataset.speaking = 'false';
-      refs.tileEl.style.setProperty('--voice-level', '0');
-    } else {
-      refs.muteStateEl.textContent = 'Mic on';
-      refs.muteStateEl.className = 'person-mute-state';
+      if (person.mutedBy === 'producer') return person.isSelf || !canOperate ? 'Muted by the host' : 'You muted them';
+      return person.isSelf ? 'You\u2019re muted' : 'Muted themselves';
     }
-
-    // Plain-words connection quality
-    const link = person.link || 'good';
-    refs.linkStateEl.className = `person-link-state link-${link}`;
-    refs.linkTextEl.textContent = linkWords(link);
-
-    // Host / Co-host controls only (guests never see these)
-    if (canOperate) {
-      attachControls(refs);
-      const gain = Math.max(0, Math.min(200, Math.round(Number(person.gain ?? 100))));
-      refs.gainSlider.setAttribute('aria-label', `Volume for ${displayName}`);
-      if (draggingPeerId !== person.peerId) {
-        refs.gainSlider.value = String(gain);
-        refs.gainValueEl.textContent = `${gain}%`;
-      }
-
-      // Host cannot unmute someone who muted themselves — offer no Unmute button in that case
-      if (otherSelfMuted) {
-        refs.muteBtn.hidden = true;
-        refs.selfMutedNote.hidden = false;
-        refs.selfMutedNote.textContent = 'Only they can unmute';
-      } else {
-        refs.muteBtn.hidden = false;
-        refs.selfMutedNote.hidden = true;
-        refs.muteBtn.setAttribute('aria-pressed', String(Boolean(person.muted)));
-        refs.muteBtn.setAttribute(
-          'aria-label',
-          person.muted ? `Unmute ${displayName}` : `Mute ${displayName}`
-        );
-        clear(refs.muteBtn);
-        refs.muteBtn.appendChild(icon(person.muted ? 'micOff' : 'mic'));
-        refs.muteBtn.appendChild(el('span', { text: person.muted ? 'Unmute' : 'Mute' }));
-      }
-
-      refs.removeBtn.hidden = Boolean(person.isSelf);
-      refs.removeBtn.setAttribute('aria-label', `Remove ${displayName} from studio`);
-    } else {
-      detachControls(refs);
-    }
+    if (person.role === 'ai') return { thinking: 'Thinking\u2026', speaking: 'Speaking' }[voice?.status] || '';
+    return person.link === 'good' || person.isSelf ? '' : linkWords(person.link);
   }
+
+  function updatePlate(plate, person, state) {
+    plate.person = person;
+    const name = person.name || 'Unnamed';
+    const role = person.role === 'ai' ? 'AI voice' : roleWords(person.role);
+    const note = noteFor(person, state.voice);
+    plate.name.textContent = name;
+    plate.role.textContent = person.isSelf ? 'You' : person.role === 'guest' ? '' : role;
+    plate.role.hidden = !plate.role.textContent;
+    plate.note.textContent = note;
+    plate.note.hidden = !note;
+    plate.button.setAttribute('aria-label', [name, person.isSelf && 'you', role, note || 'microphone on'].filter(Boolean).join(', '));
+    plate.item.className = `seat role-${person.role}`;
+    plate.item.classList.toggle('is-self', person.isSelf);
+    plate.item.classList.toggle('is-muted', Boolean(person.muted));
+    plate.item.dataset.link = person.link || 'good';
+    plate.controls.setAttribute('aria-label', `Controls for ${name}`);
+
+    const gain = Math.round(Number(person.gain ?? 100));
+    plate.gain.setAttribute('aria-label', `Volume for ${name}`);
+    if (draggingPeerId !== person.peerId) {
+      plate.gain.value = String(gain);
+      plate.gainValue.textContent = `${gain}%`;
+    }
+    const onlyThey = !person.isSelf && person.muted && person.mutedBy === 'self';
+    plate.mute.hidden = onlyThey;
+    plate.selfMuted.hidden = !onlyThey;
+    plate.mute.setAttribute('aria-pressed', String(Boolean(person.muted)));
+    clear(plate.mute);
+    plate.mute.append(icon(person.muted ? 'micOff' : 'mic'), el('span', { text: person.muted ? 'Unmute' : 'Mute' }));
+    plate.remove.hidden = person.isSelf;
+    plate.remove.setAttribute('aria-label', `Remove ${name}`);
+    showControls(plate);
+  }
+
+  function place(plate) {
+    const { peerId, isSelf } = plate.person;
+    const index = isSelf ? null : studio.seating.seatOf(peerId);
+    const spot = index === null ? null : scene.placeOf(index);
+    if (!spot) {
+      plate.item.style.removeProperty('transform');
+      return;
+    }
+    // Above the head, and never outside the picture
+    const half = plate.button.offsetWidth / 2 + 6;
+    const width = stageWrap.clientWidth;
+    const x = Math.max(half, Math.min(width - half, spot.x));
+    const y = Math.max(plate.button.offsetHeight + 6, spot.y - spot.metre * 0.21);
+    plate.item.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+
+  function placeAll() {
+    for (const plate of plates.values()) place(plate);
+  }
+
+  let waitingShown = '';
 
   function renderWaiting(waiting, canOperate) {
     if (!canOperate || !waiting || waiting.length === 0) {
@@ -277,7 +208,14 @@ export function createStageView({ studio, confirmDialog, onError }) {
       return;
     }
 
+    const drawn = JSON.stringify(waiting);
+    if (!greenroomStrip.hidden && drawn === waitingShown) return;
+    waitingShown = drawn;
     greenroomStrip.hidden = false;
+    redraw(greenroomList, () => drawWaiting(waiting));
+  }
+
+  function drawWaiting(waiting) {
     clear(greenroomList);
 
     for (const guest of waiting) {
@@ -318,68 +256,65 @@ export function createStageView({ studio, confirmDialog, onError }) {
   }
 
   function render(state) {
-    const canOperate = state.me?.role === 'host' || state.me?.role === 'ops';
-    const people = Array.isArray(state.people) ? state.people : [];
-
+    const { voice } = state;
+    words.hidden = voice?.status !== 'speaking' || !voice.text;
+    if (!words.hidden) {
+      wordsWho.textContent = `${voice.name} (AI)`;
+      wordsText.textContent = voice.text;
+    }
+    canOperate = state.me?.role === 'host' || state.me?.role === 'ops';
+    const people = state.people || [];
     renderWaiting(state.waiting, canOperate);
 
-    // Update grid count & density attributes for 1..5 and 6..15+ layouts
-    const count = people.length;
-    grid.dataset.count = count <= 5 ? String(Math.max(1, count)) : 'many';
-    grid.dataset.density = count >= 6 ? 'compact' : 'balanced';
-
-    const seen = new Set();
+    for (const [peerId, plate] of plates) {
+      if (people.some((person) => person.peerId === peerId)) continue;
+      plate.item.remove();
+      plates.delete(peerId);
+      if (openPeerId === peerId) openPeerId = null;
+    }
     for (const person of people) {
-      seen.add(person.peerId);
-      let refs = tiles.get(person.peerId);
-      if (!refs) {
-        refs = createTile(person, canOperate);
-        tiles.set(person.peerId, refs);
-        grid.appendChild(refs.tileEl);
+      let plate = plates.get(person.peerId);
+      if (!plate) {
+        plate = createPlate(person);
+        plates.set(person.peerId, plate);
       }
-      updateTile(refs, person, canOperate);
+      const list = person.isSelf || studio.seating.seatOf(person.peerId) !== null ? seated : standing;
+      if (plate.item.parentNode !== list) list.appendChild(plate.item);
+      updatePlate(plate, person, state);
     }
-
-    // Remove departed peers
-    for (const [peerId, refs] of tiles.entries()) {
-      if (!seen.has(peerId)) {
-        if (refs.tileEl.parentNode) refs.tileEl.parentNode.removeChild(refs.tileEl);
-        tiles.delete(peerId);
-      }
-    }
-
-    // Ensure DOM order matches people array order
-    people.forEach((person, index) => {
-      const refs = tiles.get(person.peerId);
-      if (refs && grid.children[index] !== refs.tileEl) {
-        grid.insertBefore(refs.tileEl, grid.children[index] || null);
-      }
+    standing.hidden = !standing.childElementCount;
+    scene.update({
+      live: state.onAir?.status === 'live',
+      me: state.me,
+      people: people
+        .filter((person) => !person.isSelf && studio.seating.seatOf(person.peerId) !== null)
+        .map((person) => ({
+          seat: studio.seating.seatOf(person.peerId), ai: person.role === 'ai', muted: person.muted, name: person.name || '',
+        })),
     });
+    placeAll();
   }
 
-  /**
-   * High-frequency levels update (20Hz).
-   * Mutates ONLY CSS custom properties and data-speaking on cached DOM elements.
-   */
-  function updateLevels(levelsMap) {
-    if (!levelsMap || typeof levelsMap.get !== 'function') return;
-    for (const [peerId, refs] of tiles.entries()) {
-      if (refs.lastPerson?.muted) {
-        refs.tileEl.style.setProperty('--voice-level', '0');
-        refs.tileEl.dataset.speaking = 'false';
-        continue;
-      }
-      const raw = Number(levelsMap.get(peerId)) || 0;
-      const clamped = Math.max(0, Math.min(1, raw));
-      refs.tileEl.style.setProperty('--voice-level', clamped.toFixed(3));
-      refs.tileEl.dataset.speaking = clamped > 0.06 ? 'true' : 'false';
+  /** About 20 times a second: only light, never the page. */
+  function updateLevels(levels) {
+    const { peerId: self } = studio.state.me;
+    const bySeat = new Map([...studio.seating.seats].map(([peerId, index]) => [index, peerId]));
+    scene.levels((seat) => levels.get(seat === 'me' ? self : bySeat.get(seat)) || 0);
+    for (const [peerId, plate] of plates) {
+      plate.item.classList.toggle('is-speaking', !plate.person.muted && (levels.get(peerId) || 0) > 0.06);
     }
   }
 
-  return {
-    greenroomElement: greenroomStrip,
-    stageElement: stageWrap,
-    render,
-    updateLevels,
-  };
+  /** @returns {boolean} whether something was open */
+  function closeControls() {
+    if (!openPeerId) return false;
+    toggle(openPeerId);
+    return true;
+  }
+
+  document.addEventListener('pointerdown', (event) => {
+    if (openPeerId && !plates.get(openPeerId)?.item.contains(event.target)) closeControls();
+  });
+
+  return { greenroomElement: greenroomStrip, wordsElement: words, stageElement: stageWrap, render, updateLevels, closeControls };
 }

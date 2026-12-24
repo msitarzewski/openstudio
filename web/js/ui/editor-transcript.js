@@ -21,6 +21,7 @@ export function createTranscriptView({
   onCutRange,
   onRestoreAt,
   onAddChapter,
+  onMakeClip,
   announce = () => {},
 }) {
   // === FIND BAR (KEYBOARD-FIRST WORD SEARCH) ===
@@ -97,6 +98,7 @@ export function createTranscriptView({
     className: 'btn btn-sm',
     text: 'Start a chapter here',
   });
+  const clipSelBtn = el('button', { type: 'button', className: 'btn btn-sm', text: 'Make a video clip' });
   const playSelBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm btn-ghost',
@@ -118,6 +120,7 @@ export function createTranscriptView({
     el('div', { className: 'transcript-sel-actions' }, [
       cutSelBtn,
       chapterSelBtn,
+      clipSelBtn,
       playSelBtn,
       clearSelBtn,
     ]),
@@ -307,6 +310,12 @@ export function createTranscriptView({
     const at = currentSelection.start;
     clearAllSelections();
     onAddChapter(at);
+  });
+
+  clipSelBtn.addEventListener('click', () => {
+    if (!currentSelection) return;
+    const { start, end } = currentSelection;
+    onMakeClip({ start, end });
   });
 
   playSelBtn.addEventListener('click', () => {
@@ -516,7 +525,7 @@ export function createTranscriptView({
     clearMatchHighlight();
     clearAllSelections();
     words = episodeWords || [];
-    speakerNames = new Map((speakers || []).map((s) => [s.id, s.name || 'Speaker']));
+    speakerNames = new Map((speakers || []).map((s) => [s.id, `${s.name || 'Speaker'}${s.ai ? ' (AI voice)' : ''}`]));
     wordSpans = new Array(words.length);
     paraMeta = [];
     cutFlags = new Uint8Array(words.length);

@@ -14,7 +14,9 @@ import { ConnectionManager } from './connection-manager.js';
 import { Crew } from './crew.js';
 import { RecordingManager } from './recording-manager.js';
 import { RTCManager } from './rtc-manager.js';
+import { Seating } from './seating.js';
 import { SignalingClient } from './signaling-client.js';
+import { TableVoice } from './table-voice.js';
 import { TakeRecorder } from './take-recorder.js';
 
 const LEVEL_INTERVAL_MS = 50;
@@ -63,6 +65,10 @@ export class Studio extends EventTarget {
       upload: null, // { sent, total, done } bytes of my own recordings
       carts: [],
       cues: [],
+      voice: null, // the AI voice at the table: { peerId, name, status, asked, text }
+      producer: null, // what the producer noted, for hosts and co-hosts
+      questions: [], // from listeners: { id, at, name, text }
+      direction: null, // what I just told the studio to do: { id, text, undo }
       mics: [],
       micId: null,
       pastShows: loadShows().map(({ roomId, startedAt }) => ({ id: roomId, startedAt }))
@@ -83,6 +89,13 @@ export class Studio extends EventTarget {
     this.signaling.roomToken = session?.token || null;
     this.rtc = new RTCManager(this.state.me.peerId);
     this.audio = new AudioGraph();
+    this.seating = new Seating();
+    this.voice = new TableVoice({
+      fetchClip: (url) => this._fetchClip(url),
+      decode: (bytes) => audioContextManager.getContext().decodeAudioData(bytes),
+      play: (peerId, buffer) => this.audio.playVoice(peerId, buffer),
+      onChange: (change) => this.state.voice && this._update({ voice: { ...this.state.voice, ...change } })
+    });
     this.recorder = new RecordingManager();
     this.takes = new TakeRecorder();
     this.takes.addEventListener('progress', () => this._update({ upload: this.takes.summary() }));
@@ -224,8 +237,9 @@ export class Studio extends EventTarget {
     for (const [peerId, blob] of tracks) {
       if (!blob.size) continue;
       this._blobs.set(peerId, blob);
-      const quality = peerId === this.state.me.peerId ? 'original' : 'network';
-      list.push({ id: peerId, name: this._trackNames.get(peerId) || 'Guest', size: blob.size, quality });
+      const ai = peerId.startsWith('ai-'); // made by the station, so nothing better will come
+      const quality = ai || peerId === this.state.me.peerId ? 'original' : 'network';
+      list.push({ id: peerId, ai, name: this._trackNames.get(peerId) || 'Guest', size: blob.size, quality });
     }
     this._update({ recording: { status: list.length ? 'ready' : 'off', since: null, tracks: list } });
     this.signaling.send({ type: 'recording-state', recording: false });
@@ -293,6 +307,7 @@ export class Studio extends EventTarget {
         since: null,
         tracks: [...people].map(([trackId, list]) => ({
           id: trackId,
+          ai: list[0].role === 'ai' || trackId.startsWith('ai-'),
           name: trackId === 'mix' ? 'Full show' : list[0].name,
           size: list.reduce((sum, { size }) => sum + size, 0),
           quality: list.length > 1 ? 'zip' : trackId === 'mix' ? 'mix' : 'original'
@@ -398,6 +413,105 @@ export class Studio extends EventTarget {
     saveStationKey(stationKey);
     this._stationTitle = title;
     this._update({ onStation: true });
+  }
+
+  // ------------------------------------------------- the AI voice and producer
+
+  /** Give an AI voice a seat. It hears the show and answers when someone says its name. */
+  async seatVoice({ name, voice, about = '' }) {
+    this._requireProducer();
+    const seated = this._reply('voice-state', 'voice');
+    this.signaling.send({ type: 'seat-voice', name, voice, about });
+    await seated;
+  }
+
+  /** The message was read. */
+  clearError() {
+    this._update({ error: null });
+  }
+
+  async unseatVoice() {
+    this._requireProducer();
+    this.signaling.send({ type: 'unseat-voice' });
+  }
+
+  /** Let it speak now: about what was just said, or to answer a typed question. */
+  async askVoice(text = '') {
+    this._requireProducer();
+    this.signaling.send({ type: 'ask-voice', ...(text.trim() && { text: text.trim() }) });
+  }
+
+  async hushVoice() {
+    this._requireProducer();
+    this.voice.stop();
+    this.signaling.send({ type: 'hush-voice' });
+  }
+
+  /** Take a thread or a question off the producer's list. */
+  async producerDone(id) {
+    this._requireProducer();
+    const { producer } = this.state;
+    if (!producer) return;
+    this._update({
+      producer: {
+        ...producer,
+        threads: producer.threads.filter((thread) => thread.id !== id),
+        question: producer.question?.id === id ? null : producer.question
+      }
+    });
+    this.signaling.send({ type: 'producer-done', id });
+  }
+
+  /** A listener's question was answered, or is not wanted. */
+  async questionDone(id) {
+    this._requireProducer();
+    this._update({ questions: this.state.questions.filter((question) => question.id !== id) });
+    this.signaling.send({ type: 'question-done', id });
+  }
+
+  /** I said "Studio, ..." on air. Do it, say so, and offer the way back. */
+  async _direct({ action, peerId, name }) {
+    const person = this.state.people.find((p) => p.peerId === peerId);
+    const gain = person?.gain ?? 100;
+    const change = (by) => this.setPersonGain(peerId, gain + by);
+    const back = () => this.setPersonGain(peerId, gain);
+    const [text, act, undo] = {
+      admit: [`Bringing ${name} in`, () => this.admit(peerId), null],
+      mute: [`Muted ${name}`, () => this.setPersonMuted(peerId, true), () => this.setPersonMuted(peerId, false)],
+      unmute: [`${name} is on`, () => this.setPersonMuted(peerId, false), () => this.setPersonMuted(peerId, true)],
+      louder: [`Turned ${name} up`, () => change(20), back],
+      softer: [`Turned ${name} down`, () => change(-20), back],
+      hush: ['Hushed', () => this.hushVoice(), null]
+    }[action] || [];
+    if (!act) return;
+    try {
+      await act();
+    } catch (error) {
+      this._update({ direction: { id: crypto.randomUUID(), text: error.message, undo: null } });
+      return;
+    }
+    this._update({ direction: { id: crypto.randomUUID(), text, undo } });
+  }
+
+  async _fetchClip(url) {
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${this._show.token}` } });
+    if (!response.ok) throw new Error(`the station answered ${response.status}`);
+    return response.arrayBuffer();
+  }
+
+  /** The AI voice comes, goes, or is already here when we enter. */
+  _seatVoices(people) {
+    const ai = people.find(({ role }) => role === 'ai');
+    if (!ai) {
+      if (!this.state.voice) return;
+      this.voice.stop();
+      this.state.voice = null;
+      return;
+    }
+    this.audio.addVoice(ai.peerId);
+    if (this.state.voice?.peerId !== ai.peerId) {
+      this.state.voice = { peerId: ai.peerId, name: ai.name, status: 'listening', asked: null, text: null };
+    }
   }
 
   /** @returns {Promise<{ url: string, token: string }>} access for an outside agent */
@@ -575,6 +689,8 @@ export class Studio extends EventTarget {
   _entered({ roomId, role, participants, waiting = [], onAir, recordingSince, onStation = false, token, resumed }) {
     const { me } = this.state;
     me.role = role;
+    // The AI voice may have our name already, and then the station gave us another
+    me.name = participants.find((p) => p.peerId === me.peerId)?.name || me.name;
     this._link.roomId = roomId;
     if (this.state.phase === 'studio' && !resumed) {
       // We were away for too long, or the station restarted, and everyone has
@@ -590,7 +706,7 @@ export class Studio extends EventTarget {
     const known = new Map(this.state.people.map(p => [p.peerId, p]));
     const people = participants.map(p => ({
       ...this._newPerson(p),
-      link: p.peerId === me.peerId ? 'good' : known.get(p.peerId)?.link || 'connecting'
+      link: p.peerId === me.peerId || p.role === 'ai' ? 'good' : known.get(p.peerId)?.link || 'connecting'
     }));
     // The station may not know we are muted: we did it in the green room, or it
     // restarted. Never open a microphone its owner believes is closed.
@@ -611,6 +727,9 @@ export class Studio extends EventTarget {
       people,
       waiting: waiting.map(({ peerId, name, since }) => ({ peerId, name: name || 'Guest', since }))
     });
+    this._seatVoices(people);
+    const { voice } = this.state;
+    if (voice) this.audio.setSeat(voice.peerId, this.seating.panOf(voice.peerId));
     for (const person of people) {
       this._applyMute(person.peerId, person.muted, person.mutedBy);
       this._applyGain(person.peerId, person.gain);
@@ -660,6 +779,7 @@ export class Studio extends EventTarget {
     clearTimeout(this._retryJoin);
     clearTimeout(this._recordingLost);
     for (const id of this._clips.keys()) this.stopCart(id);
+    this.voice.stop();
     this.connections.closeAll();
     this.audio.clearAll();
     this._closeMic();
@@ -683,6 +803,10 @@ export class Studio extends EventTarget {
       people: [],
       waiting: [],
       cues: [],
+      voice: null,
+      producer: null,
+      questions: [],
+      direction: null,
       recording: this.state.recording.status === 'ready'
         ? this.state.recording
         : { status: 'off', since: null, tracks: [] },
@@ -734,7 +858,7 @@ export class Studio extends EventTarget {
 
     on('station-claimed', () => this._update({ onStation: true }));
     on('error', ({ code, message }) => {
-      if (code === 'station') return; // claimStation() reports it
+      if (code === 'station' || (code === 'voice' && !this.state.voice)) return; // claimStation() and seatVoice() report these
       if (code === 'no-room' && this._entering) {
         // Early guests simply wait for the host to arrive.
         this._update({ phase: 'waiting' });
@@ -748,18 +872,27 @@ export class Studio extends EventTarget {
 
     on('peer-joined', (person) => {
       if (this._person(person.peerId)) return;
-      this._update({ people: [...this.state.people, this._newPerson(person)] });
+      const people = [...this.state.people, this._newPerson(person)];
+      this._seatVoices(people);
+      this._update({ people });
+      this._applyMute(person.peerId, Boolean(person.muted), person.mutedBy || null);
+      this._applyGain(person.peerId, person.gain ?? 100);
     });
     on('peer-left', ({ peerId }) => {
       this._forget(peerId);
-      this._update({ people: this.state.people.filter(p => p.peerId !== peerId) });
+      const people = this.state.people.filter(p => p.peerId !== peerId);
+      this._seatVoices(people);
+      this._update({ people });
     });
 
     on('guest-waiting', ({ peerId, name, since }) => {
       const others = this.state.waiting.filter(g => g.peerId !== peerId);
       this._update({ waiting: [...others, { peerId, name: name || 'Guest', since }] });
     });
-    on('guest-gone', ({ peerId }) => this._update({ waiting: this.state.waiting.filter(g => g.peerId !== peerId) }));
+    on('guest-gone', ({ peerId }) => this._update({
+      waiting: this.state.waiting.filter(g => g.peerId !== peerId),
+      cues: this.state.cues.filter(({ action }) => action?.type !== 'admit' || action.args?.peerId !== peerId)
+    }));
 
     on('mute', ({ peerId, muted, authority, from }) => {
       if (from !== this.state.me.peerId) this._applyMute(peerId, muted, authority);
@@ -770,6 +903,22 @@ export class Studio extends EventTarget {
     on('on-air', (onAir) => this._setOnAir(onAir));
     on('recording-state', ({ since }) => this._followRecording(since));
     on('crew-cue', ({ cue }) => this._addCues([cue]));
+
+    on('voice-state', ({ peerId, status, asked = null }) => {
+      const { voice } = this.state;
+      if (voice?.peerId !== peerId) return;
+      // It has finished sending, but we may still be playing.
+      if (status === 'listening' && this.voice.answer) return;
+      if (status !== 'speaking') this._update({ voice: { ...voice, status, asked } });
+    });
+    on('voice-clip', (clip) => {
+      if (this.state.error?.code === 'voice') this.clearError(); // it works again
+      this.voice.add(clip);
+    });
+    on('voice-stop', ({ id }) => this.voice.stop(id));
+    on('questions', ({ questions }) => this._update({ questions }));
+    on('direction', (direction) => this._direct(direction));
+    on('producer-notes', ({ type, ...notes }) => this._update({ producer: notes }));
   }
 
   _setOnAir({ status, since, listeners }) {
@@ -804,6 +953,7 @@ export class Studio extends EventTarget {
   _listenToPeople() {
     this.connections.addEventListener('remote-stream', ({ detail: { remotePeerId, stream } }) => {
       this.audio.addParticipant(remotePeerId, stream);
+      this.audio.setSeat(remotePeerId, this.seating.panOf(remotePeerId));
       const person = this._person(remotePeerId);
       if (person) {
         this._applyMute(remotePeerId, person.muted, person.mutedBy);
@@ -831,10 +981,10 @@ export class Studio extends EventTarget {
   }
 
   _newPerson({ peerId, name, role, muted = false, mutedBy = null, gain = 100 }) {
-    const fallback = { host: 'Host', ops: 'Co-host' }[role] || 'Guest';
+    const fallback = { host: 'Host', ops: 'Co-host', ai: 'AI' }[role] || 'Guest';
     return {
       peerId, name: name || fallback, role, isSelf: peerId === this.state.me.peerId,
-      muted, mutedBy, gain, link: 'connecting'
+      muted, mutedBy, gain, link: role === 'ai' ? 'good' : 'connecting'
     };
   }
 
@@ -896,11 +1046,23 @@ export class Studio extends EventTarget {
       levels.set(id, Math.min(1, Math.sqrt(level) * 1.6)); // closer to how loud it seems
     }
     this.dispatchEvent(new CustomEvent('levels', { detail: levels }));
+
+    // Whoever talks over the AI has the floor.
+    const { voice, people } = this.state;
+    if (!voice || !this._inCharge()) return;
+    const talking = people.filter(({ role }) => role !== 'ai').map(({ peerId }) => this._levels.get(peerId)?.level || 0);
+    if (this.voice.talkedOver(talking, performance.now())) this.hushVoice();
+  }
+
+  /** One browser watches the desk: the host's, or a co-host's once the host has left. */
+  _inCharge() {
+    const { me, people } = this.state;
+    return me.role === 'host' || (me.role === 'ops' && !people.some(({ role }) => role === 'host'));
   }
 
   _askCrew() {
-    const { me, onAir, people, waiting, recording } = this.state;
-    if (this.state.phase !== 'studio' || me.role !== 'host' || !this._levels) return;
+    const { onAir, people, waiting, recording } = this.state;
+    if (this.state.phase !== 'studio' || !this._inCharge() || !this._levels) return;
     const snapshot = {
       now: Date.now(),
       onAirSince: onAir.status === 'live' ? onAir.since : null,
@@ -915,7 +1077,7 @@ export class Studio extends EventTarget {
     };
     this._peaks.clear();
 
-    this._addCues(this.crew.observe(snapshot));
+    this._addCues(this.crew.observe({ ...snapshot, people: snapshot.people.filter(({ role }) => role !== 'ai') }));
     const resolved = new Set(this.crew.resolved());
     if (resolved.size) this._update({ cues: this.state.cues.filter(cue => !resolved.has(cue.id)) });
 
@@ -969,6 +1131,10 @@ export class Studio extends EventTarget {
 
   _update(patch) {
     Object.assign(this.state, patch);
+    if (patch.people) {
+      this.seating.update(patch.people);
+      for (const { peerId } of patch.people) this.audio.setSeat(peerId, this.seating.panOf(peerId));
+    }
     this._changed();
   }
 

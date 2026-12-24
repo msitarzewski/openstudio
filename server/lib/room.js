@@ -36,6 +36,7 @@ export class Room {
     this.recording = null; // { by: peerId, since } while the show is being recorded
 
     // peerId -> { role, connection, name, mutedBySelf, mutedByHost, gain }
+    // An AI voice (role 'ai') has no connection: null.
     // The server holds the mix, so everyone (and anyone who arrives late)
     // works from the same faders and mutes.
     this.participants = new Map();
@@ -47,8 +48,8 @@ export class Room {
   /**
    * Add a participant to the room
    * @param {string} peerId - Peer ID
-   * @param {import('ws').WebSocket} connection - WebSocket connection
-   * @param {string} role - Participant role: 'host', 'ops', or 'guest' (default: 'guest')
+   * @param {import('ws').WebSocket|null} connection - WebSocket connection, null for an AI voice
+   * @param {string} role - Participant role: 'host', 'ops', 'guest' or 'ai' (default: 'guest')
    * @returns {{success: boolean, error?: string}}
    */
   addParticipant(peerId, connection, role = 'guest', name = '') {
@@ -96,6 +97,18 @@ export class Room {
   /** People who run the show. */
   getProducers() {
     return [...this.participants.values()].filter(p => p.role === 'host' || p.role === 'ops');
+  }
+
+  /**
+   * Whose browser tells who is speaking: the host's, which holds the on-air mix.
+   * When the host has left, that of the co-host who broadcasts, or came first.
+   * @returns {string|undefined} their peerId
+   */
+  getReporter() {
+    const here = [...this.participants].filter(([, { connection }]) => connection?.readyState === 1);
+    const [host] = here.filter(([, { role }]) => role === 'host');
+    const cohosts = here.filter(([, { role }]) => role === 'ops');
+    return (host ?? cohosts.find(([peerId]) => peerId === this.broadcaster) ?? cohosts[0])?.[0];
   }
 
   getWaiting() {
@@ -157,8 +170,8 @@ export class Room {
     const messageStr = JSON.stringify(message);
 
     for (const [peerId, data] of this.participants.entries()) {
-      // Skip excluded peer
-      if (peerId === excludePeerId) {
+      // Skip excluded peer, and an AI voice, which has no browser
+      if (peerId === excludePeerId || !data.connection) {
         continue;
       }
 
@@ -180,11 +193,11 @@ export class Room {
   }
 
   /**
-   * Check if room is empty
+   * Check if room is empty. An AI voice does not keep a room open by itself.
    * @returns {boolean}
    */
   isEmpty() {
-    return this.participants.size === 0;
+    return [...this.participants.values()].every(({ role }) => role === 'ai');
   }
 }
 
