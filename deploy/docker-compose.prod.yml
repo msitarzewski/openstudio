@@ -12,6 +12,10 @@ services:
       ICECAST_HOSTNAME: "${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN to your public hostname}"
     restart: unless-stopped
 
+  # Everybody in a show gets this server's password. In turnserver.conf, set no-tcp-relay
+  # and denied-peer-ip for your private networks (10.0.0.0-10.255.255.255, 100.64.0.0-100.127.255.255,
+  # 127.0.0.0-127.255.255.255, 172.16.0.0-172.31.255.255, 192.168.0.0-192.168.255.255, fc00::-fdff:...),
+  # or visitors can reach those through it.
   coturn:
     image: coturn/coturn
     network_mode: host

@@ -209,9 +209,9 @@ export function createLobbyView({ studio, onOpenSchedule, onError }) {
       el('p', {
         className: 'booth-hint',
         text: isReturningHost
-          ? 'Your microphone opens and you will step right back into your booth.'
+          ? 'Your microphone opens and your show goes on as you left it.'
           : isGuest
-            ? 'Your microphone opens, and you will wait in the green room until the host brings you in.'
+            ? 'You wait in the green room until the host brings you in. If you go straight in, your microphone stays muted until you unmute it.'
             : 'Your microphone opens, you get a link to share, and it is recorded.',
       }),
     ]);

@@ -20,8 +20,8 @@
   "author": "OpenStudio Contributors",
   "license": "MIT",
   "dependencies": {
-    "ws": "^8.18.0",
+    "archiver": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "archiver": "^7"
+    "ws": "^8.23.4"
   }
 }

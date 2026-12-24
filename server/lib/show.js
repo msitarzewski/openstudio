@@ -151,7 +151,8 @@ export function createShow({ roomManager, relay, icecast, studioApi, tableVoice,
       room.broadcast(onAirMessage(room.roomId));
 
       // Icecast is an extra output. Trouble there must not take the show off air.
-      if (icecast) {
+      // It speaks for the station, so only the show on the station's own address goes there.
+      if (icecast && station()?.isOnStation(room.roomId)) {
         await icecast.startStream(peerId, {
           send(text) {
             const reply = JSON.parse(text);

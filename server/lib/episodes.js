@@ -60,6 +60,7 @@ import os from 'os';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import * as logger from './logger.js';
+import { diskHasRoom, folderSize } from './takes.js';
 import { createMind } from './mind.js';
 import * as showNotes from './show-notes-generator.js';
 import { makeScratch, removeDeadScratch } from './whisper-transcriber.js';
@@ -181,6 +182,7 @@ export function createEpisodes({
   const notesLine = []; // one entry for each person who wants notes; the first is being served
   const children = new Set();
   const stopping = new AbortController();
+  const waitingJobs = []; // { episode, start }
   let queue = Promise.resolve();
   let running = null; // { id, stop, done } of the job under way
   let closed = null;
@@ -294,6 +296,7 @@ export function createEpisodes({
         if (episode.from && other.from === episode.from && !other.priority && !other.published) own += stat.size;
       }
     }
+    if (!await diskHasRoom(dir, more)) throw new Refusal(507, 'This station has no room for more episodes. Try again later.');
     if (all > limits.totalBytes * (episode.priority ? 1 : SHARED)) throw new Refusal(507, 'This station has no room for more episodes. The recordings are kept for some days, so try again later.');
     if (!episode.priority && own > limits.totalBytes * PER_ADDRESS) throw new Refusal(507, 'Your episodes use all the room you can have on this station. Delete one that you no longer need, and try again.');
   }
@@ -307,7 +310,7 @@ export function createEpisodes({
   function enqueue(episode, work) {
     const { id } = episode;
     line.add(id);
-    const job = queue.then(async () => {
+    const run = async () => {
       if (stopping.signal.aborted || !episodes.has(id)) return;
       const stop = new AbortController();
       const done = (async () => {
@@ -321,12 +324,18 @@ export function createEpisodes({
       running = { id, stop, done };
       await done;
       running = null;
-    }).finally(() => {
-      line.delete(id);
-      places.delete(id);
+    };
+    return new Promise((resolve, reject) => {
+      waitingJobs.push({ episode, start: () => run().finally(() => {
+        line.delete(id);
+        places.delete(id);
+      }).then(resolve, reject) });
+      // The station's own show does not wait for the shows of visitors
+      queue = queue.then(() => {
+        const own = waitingJobs.findIndex(({ episode }) => episode.priority);
+        return waitingJobs.splice(Math.max(own, 0), 1)[0].start();
+      });
     });
-    queue = job;
-    return job;
   }
 
   /** Whether the job under way has to end now. */
@@ -561,6 +570,26 @@ export function createEpisodes({
    * that, and by the time that really passed.
    */
   async function decodeAll(episode, work) {
+    // A small upload can unpack to something enormous, so look while it grows
+    let refused = null;
+    let looking = false;
+    const guard = setInterval(async () => {
+      if (looking || refused) return;
+      looking = true;
+      await checkSpace(episode, await folderSize(work)).catch((error) => {
+        refused = error;
+        killChildren();
+      });
+      looking = false;
+    }, limits.pollMs);
+    try {
+      return await decodeTakes(episode, work, () => refused);
+    } finally {
+      clearInterval(guard);
+    }
+  }
+
+  async function decodeTakes(episode, work, refused) {
     const found = { parts: [], broken: [], shortened: [], tooLate: [] };
     const ours = episode.takes.filter(take => isProducer(take, episode.hostPeerId));
     const guests = episode.takes.filter(take => !ours.includes(take));
@@ -575,6 +604,7 @@ export function createEpisodes({
         const sound = await soundSeconds(folder(episode, take.file), take);
         const believed = Math.max(passed, 2 * sound + UPLOAD_SLACK_MS / 1000);
         const most = Math.min(believed, room, limits.showSeconds);
+        if (refused()) throw refused();
         await decode(folder(episode, take.file), take, most, full, speech);
         const envelope = await readEnvelope(speech);
         if (!envelope.length) throw new Error('no audio in it');
@@ -583,6 +613,7 @@ export function createEpisodes({
         if (filled ? most === believed : sound > seconds + NOTABLE / 2) found.shortened.push(take);
         found.parts.push({ take, full, speech, seconds, spoken: envelope.spoken(), goesOn: filled && most < believed });
       } catch (error) {
+        if (refused()) throw refused();
         if (error instanceof Plain || halted()) throw error;
         logger.warn(`Episode ${episode.id}: ${take.file} could not be read:`, error.message);
         found.broken.push(take);

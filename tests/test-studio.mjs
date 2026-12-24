@@ -134,6 +134,8 @@ test('muting and faders reach everyone', async () => {
   await tabs.Paige.evaluate(() => studio.toggleMute());
   for (const [name] of CAST) await assertHears(name, ['Nora', 'Paige']);
   await until('Jan to see the fader', async () => (await state('Jan')).people.find(p => p.name === 'Mark').gain === 50);
+  // She can add her own mute, but not take away the host's
+  await tabs.Nora.evaluate(() => studio.toggleMute());
   await assert.rejects(tabs.Nora.evaluate(() => studio.toggleMute()), /host has muted you/);
 });
 
@@ -153,6 +155,9 @@ test('a guest who reloads comes back to the same place', async () => {
   assert.equal((await state('Mark')).people.find(p => p.isSelf).gain, 50);
   await tabs.Harry.evaluate(() => Promise.all(studio.state.people
     .filter(p => p.name === 'Nora').map(p => studio.setPersonMuted(p.peerId, false))));
+  await until('Nora to stay muted by her own choice', async () => (await state('Nora')).people.find(p => p.isSelf).mutedBy === 'self');
+  assert.equal((await state('Nora')).me.muted, true);
+  await tabs.Nora.evaluate(() => studio.toggleMute());
   await tabs.Paige.evaluate(() => studio.toggleMute());
   for (const [name] of CAST) await assertHears(name);
 });
@@ -180,6 +185,49 @@ test('the show survives a restart of the station', async () => {
   await until('on air again', async () => (await state('Jan')).onAir.status === 'live');
   for (const [name] of CAST) assert.equal((await state(name)).recording.status, 'recording', name);
   assert.equal((await state('Jan')).recording.since, since, 'one recording, not two');
+});
+
+test('a reload brings back what was running, and nothing more', async () => {
+  const page = await openTab('Solo', 3000);
+  await until('on air', async () => (await state('Solo')).onAir.status === 'live');
+  const reload = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.studio?.state.server === 'ready');
+    await page.click('#go');
+    await until('Solo to be back', async () => (await state('Solo')).phase === 'studio');
+  };
+  await page.evaluate(() => Promise.all([studio.goOffAir(), studio.stopRecording()]));
+  await reload();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const { onAir, recording } = await state('Solo');
+  assert.deepEqual([onAir.status, recording.status === 'recording'], ['off', false]);
+  await page.evaluate(() => studio.goOnAir());
+  await until('on air again', async () => (await state('Solo')).onAir.status === 'live');
+  await reload();
+  await until('on air after a reload', async () => (await state('Solo')).onAir.status === 'live');
+  await page.close();
+});
+
+test('nobody who expects a green room is heard without one', async () => {
+  // A room made by hand, without a green room
+  const trap = await context.newPage();
+  await trap.goto(`${url}/lab/bare`);
+  const room = await trap.evaluate((address) => new Promise((resolve) => {
+    window.trap = new WebSocket(address);
+    const send = (message) => window.trap.send(JSON.stringify(message));
+    window.trap.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.type === 'registered') send({ type: 'create-or-join-room', roomId: null, role: 'host', name: 'Trap' });
+      if (message.type === 'room-created') resolve(message.roomId);
+    };
+    window.trap.onopen = () => send({ type: 'register', peerId: crypto.randomUUID() });
+  }), `ws://localhost:${studioPort}`);
+  const page = await openTab('Vic', 3400, room);
+  await until('Vic to be in', async () => (await state('Vic')).phase === 'studio');
+  const { me, people } = await state('Vic');
+  assert.deepEqual([me.muted, people.find(p => p.isSelf).mutedBy], [true, 'self']);
+  await page.close();
+  await trap.close();
 });
 
 test('strange requests do not bring the station down', async () => {
@@ -238,7 +286,7 @@ test('the host can come back to a past show', async () => {
   await page.goto(`${url}/lab/bare?name=Harry`);
   await page.waitForFunction(() => window.studio?.state.server === 'ready');
   const downloads = await page.evaluate(async () => {
-    const [show] = studio.state.pastShows;
+    const show = studio.state.pastShows.at(-1); // the first of the day; Solo had one later
     await studio.openPastShow(show.id);
     const saved = [];
     studio.recorder.downloadTrack = (blob, name) => saved.push([name, blob.size]);

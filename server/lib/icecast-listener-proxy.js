@@ -7,6 +7,7 @@
 
 import http from 'http';
 import path from 'path';
+import { pipeline } from 'stream';
 import * as logger from './logger.js';
 
 const ICECAST_HOST = process.env.ICECAST_HOST || 'localhost';
@@ -48,11 +49,15 @@ export function proxyIcecastListener(req, res) {
       },
     },
     (proxyRes) => {
-      // Forward status and relevant headers
-      const headers = {};
-      if (proxyRes.headers['content-type']) {
-        headers['Content-Type'] = proxyRes.headers['content-type'];
+      // Only sound: a page from Icecast would run as if it were part of the studio
+      const type = proxyRes.headers['content-type'] || '';
+      if (proxyRes.statusCode !== 200 || !/^(audio\/[\w.+-]+|application\/ogg)\s*(;|$)/i.test(type)) {
+        proxyRes.destroy();
+        res.writeHead(proxyRes.statusCode === 200 ? 502 : proxyRes.statusCode, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Stream unavailable' }));
+        return;
       }
+      const headers = { 'Content-Type': type };
       if (proxyRes.headers['icy-name']) {
         headers['Icy-Name'] = proxyRes.headers['icy-name'];
       }
@@ -69,7 +74,7 @@ export function proxyIcecastListener(req, res) {
       }
 
       res.writeHead(proxyRes.statusCode, headers);
-      proxyRes.pipe(res);
+      pipeline(proxyRes, res, () => {}); // ends the listener's request too when Icecast stops
     }
   );
 

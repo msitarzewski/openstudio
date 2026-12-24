@@ -25,6 +25,9 @@ export function validateSignalingMessage(message, registeredPeerId = null) {
     return { valid: false, errors }; // Can't validate further without type
   }
 
+  // It is logged, so it has to look like one
+  if (!/^[a-z][a-z-]{0,39}$/.test(message.type)) return { valid: false, errors: ['Unknown message type'] };
+
   // Validate based on message type
   switch (message.type) {
     case 'register':
@@ -90,7 +93,7 @@ function validateOfferAnswerMessage(message, registeredPeerId, errors) {
   if (!message.from || typeof message.from !== 'string') {
     errors.push('Missing or invalid "from" field (must be non-empty string)');
   } else if (message.from !== registeredPeerId) {
-    errors.push(`Field "from" must match registered peer ID (expected: ${registeredPeerId}, got: ${message.from})`);
+    errors.push(`Field "from" must match registered peer ID (expected: ${registeredPeerId}, got: ${message.from.slice(0, 40)})`);
   }
 
   // Validate to field
@@ -121,7 +124,7 @@ function validateIceCandidateMessage(message, registeredPeerId, errors) {
   if (!message.from || typeof message.from !== 'string') {
     errors.push('Missing or invalid "from" field (must be non-empty string)');
   } else if (message.from !== registeredPeerId) {
-    errors.push(`Field "from" must match registered peer ID (expected: ${registeredPeerId}, got: ${message.from})`);
+    errors.push(`Field "from" must match registered peer ID (expected: ${registeredPeerId}, got: ${message.from.slice(0, 40)})`);
   }
 
   // Validate to field

@@ -122,8 +122,11 @@ export function createEditorApi(baseOrigin = '') {
       return `${base}/api/episodes/${enc(id)}/audio?token=${encodeURIComponent(token)}`;
     },
 
-    fileUrl(id, token) {
-      return `${base}/api/episodes/${enc(id)}/file?token=${encodeURIComponent(token)}`;
+    /** The finished MP3. The token stays out of the address, which people copy and browsers keep. */
+    async downloadFile(id, token) {
+      const res = await fetch(`${base}/api/episodes/${enc(id)}/file`, { headers: authHeaders(token) });
+      if (!res.ok) throw new Error(await readErrorMessage(res, 'Could not download this episode.'));
+      return res.blob();
     },
   };
 }

@@ -229,7 +229,7 @@ if (config.ice) {
 const wss = createWebSocketServer(httpServer);
 
 // Start server
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, process.env.BIND_ADDRESS || undefined, () => {
   logger.info(`OpenStudio listening on http://localhost:${PORT}`);
   logger.info(`WebSocket: ws://localhost:${PORT}`);
   if (stationKey.created) logger.info(`Station key, needed to publish episodes: ${stationKey.key} (also in ${path.join(DATA_DIR, 'station-key')})`);

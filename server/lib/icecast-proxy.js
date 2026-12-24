@@ -22,6 +22,7 @@ export class IcecastProxy {
     };
 
     this.activeConnections = new Map(); // clientId -> connection state
+    this.pending = new Map(); // clientId -> request that Icecast has not answered yet
   }
 
   /**
@@ -30,7 +31,7 @@ export class IcecastProxy {
    * @param {WebSocket} ws - WebSocket connection to client
    */
   async startStream(clientId, ws) {
-    if (this.activeConnections.has(clientId)) {
+    if (this.activeConnections.has(clientId) || this.pending.has(clientId)) {
       logger.warn(`[IcecastProxy] Client ${clientId} already streaming`);
       return;
     }
@@ -39,7 +40,7 @@ export class IcecastProxy {
 
     try {
       // Create persistent PUT connection to Icecast
-      const connection = await this.createIcecastConnection();
+      const connection = await this.createIcecastConnection(clientId);
 
       this.activeConnections.set(clientId, {
         ws,
@@ -69,7 +70,7 @@ export class IcecastProxy {
   /**
    * Create persistent PUT connection to Icecast
    */
-  createIcecastConnection() {
+  createIcecastConnection(clientId) {
     return new Promise((resolve, reject) => {
       const auth = Buffer.from(`${this.config.username}:${this.config.password}`).toString('base64');
 
@@ -92,20 +93,25 @@ export class IcecastProxy {
       };
 
       const req = http.request(options, (res) => {
+        this.pending.delete(clientId);
+        res.resume();
         if (res.statusCode === 200) {
           logger.info('[IcecastProxy] Connected to Icecast successfully');
           resolve(req);
         } else {
+          req.destroy();
           reject(new Error(`Icecast returned ${res.statusCode}: ${res.statusMessage}`));
         }
       });
 
       req.on('error', (error) => {
+        this.pending.delete(clientId);
         logger.error('[IcecastProxy] Icecast connection error:', error.message);
         reject(error);
       });
 
-      // Don't end the request - keep it open for streaming
+      this.pending.set(clientId, req);
+      req.flushHeaders(); // Icecast answers these; the request stays open for the sound
     });
   }
 
@@ -143,6 +149,7 @@ export class IcecastProxy {
    * @param {string} clientId - Client identifier
    */
   stopStream(clientId) {
+    this.pending.get(clientId)?.destroy();
     const state = this.activeConnections.get(clientId);
 
     if (!state) {

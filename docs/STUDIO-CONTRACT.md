@@ -47,7 +47,8 @@ studio.state = {
   phase: 'lobby' | 'joining' | 'waiting' | 'studio' | 'ended',
   joiningExisting: boolean,          // the URL carries a room
   error: null | { code, message },   // message is plain words, ready to show
-  me: { peerId, name, role, muted }, // role: 'host' | 'ops' | 'guest'
+  me: { peerId, name, role, muted, staysMuted }, // role: 'host' | 'ops' | 'guest'
+      // staysMuted: muted by myself, so nobody else can open my microphone
   room: null | { id, listenUrl },
   people: [{ peerId, name, role, isSelf, muted, mutedBy, gain, link }],
       // mutedBy: null | 'self' | 'producer'; gain: 0..200 (percent)

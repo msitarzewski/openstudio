@@ -27,3 +27,7 @@
 ## Next
 1. A real call with two or three people on different networks
 2. Before the next production deploy, see `activeContext.md#Before the next deploy`
+
+### 2026-12-24: Security before the deploy
+- Reviewed server, browser code, dependencies and production host; fixed what was found
+- See: [241226_security-before-deploy.md](./241226_security-before-deploy.md)

@@ -1427,3 +1427,30 @@ test('publishing and editing at the same moment leaves nothing half done', { ski
   assert.ok([200, 409].includes(published.status));
   assert.equal((await fetch(`${station.base}/episodes/${episode.id}.mp3`)).status, published.status === 200 ? 200 : 404);
 });
+
+test('a small recording that unpacks to something enormous is stopped while it grows', { skip }, async () => {
+  const station = await openStation({ limits: { totalBytes: 3e7 } });
+  const roomId = randomUUID();
+  const noise = path.join(root, 'noise.webm');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anoisesrc=d=600:r=48000', '-c:a', 'libopus', '-b:a', '6k', noise]);
+  const takeId = randomUUID();
+  const startedAt = Date.now() - 600 * SECOND;
+  mkdirSync(path.join(takesDir, roomId), { recursive: true });
+  copyFileSync(noise, path.join(takesDir, roomId, `${takeId}.webm`));
+  writeFileSync(path.join(takesDir, roomId, `${takeId}.json`), JSON.stringify({ takeId, peerId: 'h', name: 'H', kind: 'mix', mimeType: 'audio/webm', startedAt, role: 'host', complete: true }));
+  const episode = await station.create(roomId);
+  assert.equal(episode.status, 201);
+  let most = 0;
+  const watch = setInterval(() => {
+    try {
+      const own = path.join(station.dir, episode.id);
+      for (const name of readdirSync(own).filter(name => statSync(path.join(own, name)).isDirectory())) {
+        most = Math.max(most, readdirSync(path.join(own, name)).reduce((sum, file) => sum + statSync(path.join(own, name, file)).size, 0));
+      }
+    } catch { /* just deleted */ }
+  }, 10);
+  const { message } = await station.until(episode, 'failed');
+  clearInterval(watch);
+  assert.match(message, /room/);
+  assert.ok(most > 0 && most < 6e7, `${most} bytes were written`); // all of it would be more than 100 MB
+});

@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: openstudio-icecast
     ports:
-      - "6737:8000"
+      - "127.0.0.1:6737:8000"
     environment:
       - ICECAST_SOURCE_PASSWORD=${ICECAST_SOURCE_PASSWORD:?Set ICECAST_SOURCE_PASSWORD in .env}
       - ICECAST_ADMIN_PASSWORD=${ICECAST_ADMIN_PASSWORD:?Set ICECAST_ADMIN_PASSWORD in .env}
