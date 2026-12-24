@@ -16,3 +16,6 @@ Security review of the new studio before it goes to openstudio.zerologic.com, an
 ## Left as it is
 - The episode editor plays audio from an address with `?token=`; that token does not expire. The proxies keep no logs of it.
 - `archiver` brings a file pattern library with known slowness. Nothing here uses patterns.
+
+## Deployed
+2026-12-24 to openstudio.zerologic.com. Icecast and TURN listen on 127.0.0.1 only; people connect with Cloudflare's STUN server. Tested there with a host, a guest and a listener using test tones, in Edge.
