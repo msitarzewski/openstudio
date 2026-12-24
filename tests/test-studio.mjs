@@ -286,7 +286,7 @@ test('the host can come back to a past show', async () => {
   await page.goto(`${url}/lab/bare?name=Harry`);
   await page.waitForFunction(() => window.studio?.state.server === 'ready');
   const downloads = await page.evaluate(async () => {
-    const [show] = studio.state.pastShows;
+    const show = studio.state.pastShows.at(-1); // the first of the day; Solo had one later
     await studio.openPastShow(show.id);
     const saved = [];
     studio.recorder.downloadTrack = (blob, name) => saved.push([name, blob.size]);
