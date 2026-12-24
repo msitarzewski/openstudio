@@ -19,6 +19,11 @@
   the tests and agents all use the same one
 - See: [231226_whole_vision.md](./231226_whole_vision.md)
 
+### 2026-12-23: The website
+- A landing page with a working demo, new pictures, and a new README front
+- Pattern: the site uses the studio's own table, fonts and colours (`site/build.sh`)
+- See: [231226_website.md](./231226_website.md)
+
 ## Next
 1. A real call with two or three people on different networks
 2. Before the next production deploy, see `activeContext.md#Before the next deploy`

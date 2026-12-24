@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenStudio: a broadcast studio on your own computer</title>
+  <meta name="description" content="Live shows and podcasts with guests, from a browser tab, on a computer you control. Free and open source. No account.">
+  <meta name="color-scheme" content="dark">
+  <link rel="canonical" href="https://msitarzewski.github.io/openstudio/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="OpenStudio: a broadcast studio on your own computer">
+  <meta property="og:description" content="Live shows and podcasts with guests, from a browser tab, on a computer you control.">
+  <meta property="og:url" content="https://msitarzewski.github.io/openstudio/">
+  <meta property="og:image" content="https://msitarzewski.github.io/openstudio/shots/card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0a0f'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23d4a053'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="studio/css/tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <script type="module" src="demo.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+    <a class="wordmark" href="./">OPEN<span>STUDIO</span></a>
+    <nav aria-label="Site">
+      <a href="#look">Pictures</a>
+      <a href="#start">Get started</a>
+      <a href="https://github.com/msitarzewski/openstudio">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="content">
+    <section class="hero">
+      <h1>Your voice. Your frequency. No permission required.</h1>
+      <p class="sub">OpenStudio is a broadcast studio that runs on your own computer. Invite guests with a link, go live with one click, and edit the recording by editing its text.</p>
+      <div class="actions">
+        <a class="button primary" href="#start">Get started</a>
+        <a class="button" href="https://github.com/msitarzewski/openstudio">Source code</a>
+      </div>
+    </section>
+
+    <section class="demo" id="demo" aria-labelledby="demo-title">
+      <div class="stage" id="stage">
+        <div class="names" id="names" aria-hidden="true"></div>
+        <p class="you" id="you" hidden></p>
+        <p class="caption" id="caption" hidden><span id="caption-name"></span> <span id="caption-text"></span></p>
+        <button type="button" class="big-play" id="big-play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Sit at the table</span></button>
+      </div>
+      <div class="transport">
+        <button type="button" class="button" id="play" aria-label="Play" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-shape" d="M8 5v14l11-7z"/></svg></button>
+        <input type="range" id="seek" min="0" max="100" value="0" step="1" aria-label="Place in the show" disabled>
+        <span class="clock" id="clock">0:00</span>
+      </div>
+      <fieldset class="chairs">
+        <legend>Where are you sitting?</legend>
+        <label><input type="radio" name="chair" value="" checked><span>In the audience</span></label>
+        <label><input type="radio" name="chair" value="Delia"><span>Delia’s chair</span></label>
+        <label><input type="radio" name="chair" value="Russell"><span>Russell’s chair</span></label>
+      </fieldset>
+      <p class="chair-note" id="chair-note" role="status">You hear the show as listeners do: everybody, from the middle.</p>
+      <div class="demo-about">
+        <h2 id="demo-title">This is a real show. Take a chair.</h2>
+        <p>It was made with OpenStudio, and this is the studio’s own table. In a host’s chair you hear people from where they sit, and <strong>you don’t hear yourself</strong>. Radio people call that mix-minus. It keeps your own voice from coming back late in your headphones.</p>
+        <p>Every voice here is synthetic. Delia, Russell and Micah read a script. Juno, the blue ring, is an AI guest: a model running on one Mac made up its answers during the show.</p>
+        <details>
+          <summary>Read the show</summary>
+          <div id="transcript" class="transcript"></div>
+        </details>
+        <noscript><p>The demo needs JavaScript. Everything else on this page works without it.</p></noscript>
+      </div>
+    </section>
+
+    <section class="section" id="look">
+      <h2>What it looks like</h2>
+      <figure class="wide">
+        <img src="shots/studio.webp" width="2000" height="1250" alt="The studio during a show. Four people around a wooden table, seen from Delia’s chair: Micah and Russell as dark figures, and Juno as a glowing blue ring, marked AI voice. The caption reads: Juno (AI), Micah’s Grandmother’s Kitchen Radio. A panel on the right shows what the show is about now, a question to ask Juno, and a listener’s question.">
+        <figcaption><strong>During the show.</strong> The lamp above whoever speaks lights up. On the right, the producer’s notes and questions from listeners.</figcaption>
+      </figure>
+      <div class="gallery">
+        <figure>
+          <img src="shots/start.webp" width="2000" height="1250" loading="lazy" alt="The start page: a field for your name on air and a large round button that says Go live.">
+          <figcaption><strong>Before the show.</strong> Type your name and click. That opens your microphone, puts you on air and starts recording.</figcaption>
+        </figure>
+        <figure>
+          <img src="shots/greenroom.webp" width="2000" height="1250" loading="lazy" alt="The studio with a notice at the top: Russell is waiting in the green room, with the buttons Bring in and Not now.">
+          <figcaption><strong>A guest at the door.</strong> Guests open a link and wait in the green room until you bring them in.</figcaption>
+        </figure>
+        <figure>
+          <img src="shots/editor.webp" width="2000" height="1250" loading="lazy" alt="The episode editor: the sound as a waveform with chapter marks, the show as text by speaker, and fields for title, description and chapters.">
+          <figcaption><strong>After the show.</strong> Delete a sentence and it’s gone from the sound. You can always bring it back.</figcaption>
+        </figure>
+        <figure>
+          <img src="shots/clip.webp" width="2000" height="1250" loading="lazy" alt="The dialog for a video clip: a preview of the table with the words Micah’s grandmother’s kitchen radio, spoken by Juno, marked AI voice, and a field for the words at the top.">
+          <figcaption><strong>A clip to share.</strong> Select some words and get a tall video of the table, with the words on screen.</figcaption>
+        </figure>
+      </div>
+      <div class="phone">
+        <img src="shots/listener.webp" width="860" height="1864" loading="lazy" alt="The listener’s page on a phone: Live now, a large pause button, captions translated to Spanish, and a field to ask the hosts something.">
+        <div>
+          <h3>What your listeners get</h3>
+          <p>A plain player at an address that never changes. There’s nothing to install and no account.</p>
+          <p>They can read along, translated where their browser can do that, and send the hosts a question. Between shows, the same address replays your episodes.</p>
+        </div>
+      </div>
+      <div class="phone reverse">
+        <video src="shots/clip.mp4" poster="shots/clip-poster.webp" width="720" height="1280" controls playsinline preload="none" aria-label="A 14-second clip. Delia asks Juno what Micah should call the station. Juno, an AI voice, answers: grandma’s frequency. Micah says: I’m taking that."></video>
+        <div>
+          <h3>What you can post</h3>
+          <p>This clip was made in the editor, from words selected in the text. It’s 14 seconds, with sound.</p>
+          <p>The AI voice is marked in the picture, so the mark goes wherever the clip goes.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><h3>You start it</h3><p>One command starts one program on your computer, or on a small server you rent. That’s the whole station.</p></li>
+        <li><h3>People talk straight to each other</h3><p>Voices go directly from browser to browser. Each browser sends its own microphone once to each other person, and makes its own mix of everybody else. About 15 people fit.</p></li>
+        <li><h3>Your station sends out the show</h3><p>Listeners hear it straight from your computer. If you already use Icecast, OpenStudio can feed it as well.</p></li>
+        <li><h3>Everybody is recorded at the source</h3><p>Each voice is recorded in that person’s own browser, before the internet can damage it, and sent to you in the background.</p></li>
+        <li><h3>You edit the words and publish</h3><p>One button makes a finished MP3 at podcast loudness. One more puts it in your own podcast feed.</p></li>
+      </ol>
+    </section>
+
+    <section class="section">
+      <h2>About the AI</h2>
+      <div class="split">
+        <div>
+          <p>All of it is optional. Without it you can still go live, invite guests and record.</p>
+          <ul>
+            <li><strong>Transcripts and captions</strong> are made on your own machine.</li>
+            <li><strong>The producer</strong> listens and keeps the running order, the open questions and a good next question. Only hosts see it. It suggests, and you decide.</li>
+            <li><strong>An AI guest</strong> can have a chair. It answers when somebody speaks to it and stops when you talk over it.</li>
+          </ul>
+        </div>
+        <div>
+          <p><strong>Nobody should have to guess who is an AI.</strong> The studio’s AI voice is a ring of light and never a face. It’s marked as an AI at the table, in captions, in transcripts and in clips. Each published episode comes with a signed record of which voices were the studio’s AI.</p>
+          <p>That record has a limit. If a person plays a synthetic voice into their microphone, the studio can’t tell.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="split">
+        <div>
+          <h2>What leaves your computer</h2>
+          <p>What you broadcast, to the people who listen. Your voice, to the guests you talk to. That’s all, unless you connect something yourself, such as a paid AI service, Icecast or a friend’s station.</p>
+          <p>There’s no tracking, and pages load nothing from other companies.</p>
+        </div>
+        <div>
+          <h2>What it asks of you</h2>
+          <ul>
+            <li><strong>A computer with Node 18 or later.</strong> For finished episodes, also <code>ffmpeg</code>.</li>
+            <li><strong>An address with https</strong>, if guests join from elsewhere. Browsers don’t allow microphones without it.</li>
+            <li><strong>Enough upload speed.</strong> Every listener hears the show from your connection.</li>
+            <li><strong>Disk space for recordings.</strong> You choose the limits. The setup for transcripts downloads about 1.5 GB.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="split">
+        <div>
+          <h2>What it can’t do</h2>
+          <ul>
+            <li>The new studio has been tested with automatic tests and synthetic voices. <strong>It hasn’t yet had a long show with real people</strong>, and hasn’t been tested in Safari or Firefox. Do a trial run first.</li>
+            <li>The AI guest speaks only English, and it can be wrong on air.</li>
+            <li>Rooms of 25 or more don’t work yet.</li>
+            <li>There’s no directory of stations. You add friends by their address.</li>
+          </ul>
+        </div>
+        <div>
+          <h2>Leaving is easy</h2>
+          <p>Stop the program and delete its folder. Your recordings and episodes are ordinary files inside it, in <code>data</code>, so copy out what you want to keep first.</p>
+          <p>Nobody else has your archive, so nobody can close it.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="start">
+      <h2>Get started</h2>
+      <p>You need <a href="https://nodejs.org/">Node 18 or later</a> and <a href="https://git-scm.com/">git</a>. Paste this into a terminal:</p>
+      <pre tabindex="0"><code>git clone https://github.com/msitarzewski/openstudio.git
+cd openstudio
+npm install
+npm start</code></pre>
+      <p>Then open <code>http://localhost:6736</code> and click <strong>Go live</strong>. The <a href="https://github.com/msitarzewski/openstudio#readme">README</a> explains guests, transcripts and the rest. If you’re upgrading, read the <a href="https://github.com/msitarzewski/openstudio/blob/main/CHANGELOG.md">upgrade notes</a> first.</p>
+    </section>
+
+    <section class="section">
+      <div class="split">
+        <div>
+          <h2>Who made this, and why</h2>
+          <p>OpenStudio is by <a href="https://github.com/msitarzewski">Michael Sitarzewski</a> and contributors, working with AI coding assistants. It exists because broadcasting shouldn’t depend on a monthly invoice or on somebody else’s terms.</p>
+          <p>It’s free under the MIT licence, for any use. If it helps you, you can <a href="https://github.com/sponsors/msitarzewski">sponsor the work</a>.</p>
+        </div>
+        <div>
+          <h2>Check it yourself</h2>
+          <ul>
+            <li>Read <a href="https://github.com/msitarzewski/openstudio">the source</a>. It’s plain JavaScript without a build step.</li>
+            <li>Run <code>npm run test:studio</code>. Five browser tabs each play their own tone, and the test fails if anybody hears themselves.</li>
+            <li>Open your browser’s network panel in the studio and see where it connects.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p><a href="https://github.com/msitarzewski/openstudio">Source</a> · <a href="https://github.com/msitarzewski/openstudio/blob/main/CHANGELOG.md">Changes</a> · <a href="https://github.com/msitarzewski/openstudio/issues">Issues</a> · <a href="https://github.com/msitarzewski/openstudio/blob/main/LICENSE">Licence</a></p>
+    <p>Hosted by GitHub Pages. This site sets no cookies, runs no analytics and loads nothing from anywhere else.</p>
+    <p class="talk-hard">talk hard.</p>
+  </footer>
+</body>
+</html>

@@ -2,6 +2,11 @@
 
 **Updated**: 2026-12-23 (the Table, on `feat/studio-2027`)
 
+## The website ✅ (2026-12-23)
+- ✅ Landing page with a demo at the real table, published from `site/` by GitHub Actions
+- ✅ New pictures in the README
+- See `tasks/2026-12/231226_website.md`
+
 ## The Table ✅ (2026-12-23, unreleased)
 - ✅ The studio is a room with seats, and voices come from where people sit
 - ✅ An AI voice at the table, always marked as one

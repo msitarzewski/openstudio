@@ -1,0 +1,250 @@
+{
+ "title": "The Dead Air Society",
+ "duration": 138.9,
+ "people": [
+  {
+   "name": "Delia"
+  },
+  {
+   "name": "Juno",
+   "ai": true
+  },
+  {
+   "name": "Russell"
+  },
+  {
+   "name": "Micah",
+   "from": 92.5
+  }
+ ],
+ "lines": [
+  {
+   "who": "Delia",
+   "start": 3.29,
+   "end": 4.85,
+   "text": "Good evening, night owls."
+  },
+  {
+   "who": "Delia",
+   "start": 5.23,
+   "end": 9.18,
+   "text": "This is The Dead Air Society, live from a table that does not exist."
+  },
+  {
+   "who": "Delia",
+   "start": 9.54,
+   "end": 10.24,
+   "text": "I'm Delia."
+  },
+  {
+   "who": "Russell",
+   "start": 11.2,
+   "end": 11.85,
+   "text": "And I'm Russell."
+  },
+  {
+   "who": "Russell",
+   "start": 12.27,
+   "end": 14.5,
+   "text": "I brought snacks. There is nowhere to put them."
+  },
+  {
+   "who": "Delia",
+   "start": 15.73,
+   "end": 17.75,
+   "text": "We have a new voice at the table tonight."
+  },
+  {
+   "who": "Delia",
+   "start": 18.26,
+   "end": 22.44,
+   "text": "Juno is an AI, and it glows blue, so nobody gets confused."
+  },
+  {
+   "who": "Russell",
+   "start": 23.47,
+   "end": 26.17,
+   "text": "To be fair, Delia, you and I are synthetic too."
+  },
+  {
+   "who": "Delia",
+   "start": 27.23,
+   "end": 30.72,
+   "text": "True, but we are reading a script. Juno is not."
+  },
+  {
+   "who": "Delia",
+   "start": 31.24,
+   "end": 32.75,
+   "text": "Nobody knows what comes next."
+  },
+  {
+   "who": "Russell",
+   "start": 33.68,
+   "end": 36.39,
+   "text": "Juno, when did Radio Caroline first go on the air?"
+  },
+  {
+   "who": "Juno",
+   "start": 39.17,
+   "end": 45.3,
+   "text": "Radio Caroline first broadcast at Easter 1964, from a ship anchored off the coast of Essex."
+  },
+  {
+   "who": "Juno",
+   "start": 45.88,
+   "end": 48.06,
+   "text": "Ronan O'Rahilly founded the station."
+  },
+  {
+   "who": "Russell",
+   "start": 49.18,
+   "end": 52.12,
+   "text": "At Easter! So they were pirates, with chocolate eggs."
+  },
+  {
+   "who": "Delia",
+   "start": 53.09,
+   "end": 55.29,
+   "text": "Juno, tell us the story of that ship."
+  },
+  {
+   "who": "Juno",
+   "start": 58.1,
+   "end": 62.45,
+   "text": "The ship was anchored in international waters, which meant it sat outside British law…"
+  },
+  {
+   "who": "Russell",
+   "start": 60.81,
+   "end": 61.96,
+   "text": "Hold on, hold on."
+  },
+  {
+   "who": "Russell",
+   "start": 62.32,
+   "end": 63.67,
+   "text": "I would have been seasick on day one."
+  },
+  {
+   "who": "Delia",
+   "start": 66.51,
+   "end": 68.98,
+   "text": "Ana is listening tonight, and she asks:"
+  },
+  {
+   "who": "Delia",
+   "start": 69.23,
+   "end": 71.48,
+   "text": "Juno, why did they need a ship at all?"
+  },
+  {
+   "who": "Juno",
+   "start": 74.31,
+   "end": 78.82,
+   "text": "Ana, the ship sat in international waters, so it was outside British law,"
+  },
+  {
+   "who": "Juno",
+   "start": 79.12,
+   "end": 81.72,
+   "text": "which meant the BBC monopoly could not shut it down."
+  },
+  {
+   "who": "Juno",
+   "start": 82.41,
+   "end": 84.32,
+   "text": "That was the whole point of going to sea."
+  },
+  {
+   "who": "Russell",
+   "start": 85.35,
+   "end": 87.98,
+   "text": "So the law stopped at the water's edge. I love that."
+  },
+  {
+   "who": "Delia",
+   "start": 88.98,
+   "end": 90.75,
+   "text": "Studio, bring Micah in."
+  },
+  {
+   "who": "Micah",
+   "start": 94.2,
+   "end": 98.24,
+   "text": "Hi! Oh wow. I can hear exactly where everybody is sitting."
+  },
+  {
+   "who": "Delia",
+   "start": 99.23,
+   "end": 100.17,
+   "text": "Welcome, Micah."
+  },
+  {
+   "who": "Delia",
+   "start": 100.57,
+   "end": 102.5,
+   "text": "What would you put on your own radio station?"
+  },
+  {
+   "who": "Micah",
+   "start": 103.49,
+   "end": 106.36,
+   "text": "My grandmother's recipes. She never wrote one down."
+  },
+  {
+   "who": "Micah",
+   "start": 106.64,
+   "end": 109.35,
+   "text": "She says radio is the only place where nobody interrupts her."
+  },
+  {
+   "who": "Russell",
+   "start": 110.04,
+   "end": 112.74,
+   "text": "I would interrupt her. I'd have questions about the soup."
+  },
+  {
+   "who": "Delia",
+   "start": 113.4,
+   "end": 115.84,
+   "text": "Juno, what should Micah call that station?"
+  },
+  {
+   "who": "Juno",
+   "start": 118.45,
+   "end": 121.08,
+   "text": "Micah, I'd call it grandmother's frequency."
+  },
+  {
+   "who": "Juno",
+   "start": 121.79,
+   "end": 124.18,
+   "text": "It sounds like a secret you have to whisper to find."
+  },
+  {
+   "who": "Micah",
+   "start": 125.32,
+   "end": 127.4,
+   "text": "I'm taking that. That is the name now."
+  },
+  {
+   "who": "Delia",
+   "start": 128.54,
+   "end": 129.3,
+   "text": "That's our show."
+  },
+  {
+   "who": "Delia",
+   "start": 129.75,
+   "end": 132.68,
+   "text": "One table, four voices, and no transmitter."
+  },
+  {
+   "who": "Delia",
+   "start": 133.4,
+   "end": 134.41,
+   "text": "Good night, everybody."
+  }
+ ]
+}
