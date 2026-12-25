@@ -725,6 +725,26 @@ test('real speech keeps all its words, at the right times', { skip: !hasSpeech &
   assert.ok(again.id);
 });
 
+test('a station that keeps its model suggests notes for its own shows only', { skip }, async () => {
+  const station = await openStation({ hear: () => [{ start: 0.2, end: 0.5, text: 'Welcome.' }], aiIsFor: own => own });
+  const roomId = randomUUID();
+  addTake(roomId, show);
+  const episode = await station.create(roomId);
+  await station.until(episode, 'ready');
+  const before = asked.length;
+  const { status, body } = await station.call(episode, 'POST', '/notes');
+  assert.equal(status, 403);
+  assert.match(body.error, /only the station's own shows/);
+  assert.equal(asked.length, before, 'the model is not asked');
+
+  const ownRoom = randomUUID();
+  addTake(ownRoom, show, { priority: true });
+  const own = await station.create(ownRoom);
+  await station.until(own, 'ready');
+  model = () => ({ content: '{"title": "Ours", "description": "x", "chapters": []}' });
+  assert.equal((await station.call(own, 'POST', '/notes')).body.title, 'Ours');
+});
+
 test('notes are suggested from the text, and nothing is saved', { skip }, async () => {
   const words = [
     { start: 0.2, end: 0.5, text: 'Welcome.' }, { start: 0.6, end: 0.9, text: 'Secret.' },

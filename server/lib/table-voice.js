@@ -220,7 +220,7 @@ const onlyTheName = (text, name) => (fold(text).replace(namePattern(name), ' ').
  * @param {(token: string) => { valid: boolean, payload?: object }} deps.verifyToken
  * @param {(roomId: string, take: { peerId: string, name: string, address: string, startedAt: number, wav: Buffer }) => Promise<void>} deps.keepTake
  * @param {(roomId: string) => boolean} [deps.isPriority] - the show on the station's own address
- * @param {(roomId: string) => boolean} [deps.mayUse] - false when it costs the station money, and this is not its own show
+ * @param {(roomId: string) => boolean} [deps.mayUse] - false when the station keeps its AI for its own show, and this is not it
  * @param {object} [deps.limits] - changes to VOICE_LIMITS
  */
 export function createTableVoice({
@@ -503,7 +503,7 @@ export function createTableVoice({
     const ONE = 'There is already an AI voice at the table. Let it leave first.';
     if (taken()) return TAKEN;
     if (voices.has(roomId) || arriving.has(roomId)) return ONE;
-    if (!mayUse(roomId)) return 'On this station every answer of an AI voice costs money, so only the station\'s own show can have one. Put this show on the station with your station key, and try again.';
+    if (!mayUse(roomId)) return 'On this station only the station\'s own show can have an AI voice. Put this show on the station with your station key, and try again.';
     if (!isPriority(roomId)) {
       const others = [...arriving, ...[...voices].map(([id, voice]) => [id, voice.address])].filter(([id]) => !isPriority(id));
       if (others.filter(([, from]) => from === address).length >= limits.voicesPerAddress) {
@@ -598,7 +598,7 @@ export function createTableVoice({
       const question = cleanText((text ?? '').slice(0, limits.question * 2));
       if ([...question].length > limits.question) return `A question can be ${limits.question} characters long.`;
       if (room.getParticipant(voice.peerId).mutedByHost) return `${voice.name} is muted. Unmute it first.`;
-      if (!mayUse(room.roomId)) return `${voice.name} can answer only while this show is the station's own, because every answer costs money here.`;
+      if (!mayUse(room.roomId)) return `${voice.name} can answer only while this show is the station's own.`;
       if (tooSoon(room.roomId, 'ask')) return `${voice.name} was asked something just now. Wait two seconds, and ask again.`;
       answer(voice, { asked, question: question || null, typed: true });
       return null;

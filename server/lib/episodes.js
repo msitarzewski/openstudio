@@ -165,11 +165,12 @@ class Plain extends Error {}
  * @param {(req: import('http').IncomingMessage) => string} [deps.clientIp] - for the limits per person; needed behind a proxy
  * @param {{ suggestNotes: Function }} [deps.notesWriter] - show-notes-generator.js
  * @param {{ ask: Function }} [deps.mind] - the station's one language model, from mind.js
+ * @param {(own: boolean) => boolean} [deps.aiIsFor] - whether the model may be used for the station's own show, or for another
  * @param {object} [deps.limits]
  */
 export function createEpisodes({
   dir, takes, takesDir, verifyToken, signEpisodeToken, transcriber, podcast, station, sign, stationKey, baseUrl,
-  clientIp = req => req.socket.remoteAddress, notesWriter = showNotes, mind = createMind(), limits: changed = {}
+  clientIp = req => req.socket.remoteAddress, notesWriter = showNotes, mind = createMind(), aiIsFor = () => true, limits: changed = {}
 }) {
   const limits = { ...LIMITS, ...changed };
   const episodes = new Map(); // id -> record
@@ -907,6 +908,7 @@ export function createEpisodes({
 
   /** Ideas for the title, description and chapters. The person decides what to use. */
   async function suggest(episode, req, res) {
+    if (!aiIsFor(episode.priority)) throw new Refusal(403, 'On this station only the station\'s own shows get suggestions. You can write the notes yourself.');
     if (episode.status === 'preparing') throw new Refusal(409, 'This episode is still being prepared.');
     const words = (episode.transcript === 'ready' && await readJson(folder(episode, 'words.json'))) || [];
     const kept = words.filter(({ start, end }) => !episode.cuts.some(cut => cut.start < (start + end) / 2 && cut.end > (start + end) / 2));

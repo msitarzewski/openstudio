@@ -441,13 +441,13 @@ test('one question at a time for the whole station, its own show first', async (
   await studio.producer.close();
 });
 
-test('when answers cost money, only the show on the station gets notes', async () => {
+test('when the station keeps its model, only the show on the station gets notes', async () => {
   let own = null;
   const studio = await onAir({ mayUse: (roomId) => roomId === own });
   studio.producer.start('room-b');
   await settle();
   assert.equal(studio.notes().status, 'unavailable');
-  assert.match(studio.notes().message, /cost money.*station key/);
+  assert.match(studio.notes().message, /only the station's own show.*station key/);
   assert.equal(studio.captions.watching, 0);
   await studio.say('Tom', "I'll tell you about the boat later, I promise.");
   await studio.wait(120);

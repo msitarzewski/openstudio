@@ -103,7 +103,7 @@ There is more on [the website](https://msitarzewski.github.io/openstudio/), incl
 | Guests behind strict company networks | a TURN server, set in `station-manifest.json` |
 | An existing Icecast | `ICECAST_ENABLED=1` |
 
-Without them everything else works, and the studio says in plain words what is missing.
+None of these is required. Without them everything else works, and the studio says in plain words what is missing. `AI_OWN_SHOW_ONLY=1` keeps the model and the AI voice for your own show.
 
 Settings live in `.env`; [`.env.example`](.env.example) explains each one.
 

@@ -272,7 +272,12 @@ Four rules on top of the ones above:
    asks it to, and stops at once when a person talks over it or presses "Hush".
 
 Everything works without a language model or a speech program. What is missing is
-said once, in plain words, where you would have used it.
+said once, in plain words, where you would have used it. `tests/test-show.mjs` runs a
+whole show on a station that has none of it, and no ffmpeg either.
+
+With `AI_OWN_SHOW_ONLY=1`, or any key set, the model and the voice serve only the show
+on the station's own address (`aiIsFor` in `websocket-server.js`), and suggested notes
+only episodes made from such a show.
 
 ### Seats
 

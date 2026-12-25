@@ -87,6 +87,14 @@ function readJson(text, schema) {
   throw new MindError(UNUSABLE);
 }
 
+/** The messages for a server that cannot be told the form of the answer: then the instructions say it. */
+function inWords({ messages, response_format: form }) {
+  if (!form) return messages;
+  const [system, ...rest] = messages;
+  const rule = `Answer with one JSON object and nothing else. It must fit this JSON schema:\n${JSON.stringify(form.json_schema.schema)}`;
+  return [{ ...system, content: `${system.content}\n\n${rule}` }, ...rest];
+}
+
 /** The pieces of a streamed answer, as the objects in its "data:" lines. */
 async function* events(body) {
   const decoder = new TextDecoder();
@@ -208,10 +216,11 @@ export function createMind({ env = process.env, fetch = globalThis.fetch } = {})
       method: 'POST', headers: headers(), body: JSON.stringify({ model: target.model, ...body, ...more }), signal
     });
     const brisk = { reasoning_effort: 'none', ...(!target.base.includes(':11434') && { chat_template_kwargs: { enable_thinking: false } }) };
-    let response = await post(target.extras ? brisk : { response_format: undefined });
-    if (response.status === 400 && target.extras) {
+    const plain = { response_format: undefined, messages: inWords(body) };
+    let response = await post(target.extras ? brisk : plain);
+    if ([400, 422].includes(response.status) && target.extras) {
       await response.body?.cancel();
-      response = await post({ response_format: undefined });
+      response = await post(plain);
       if (response.ok) target.extras = false;
     }
     if (response.ok) return response;

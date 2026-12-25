@@ -41,6 +41,7 @@ export const SPEECH_LIMITS = Object.freeze({
   waiting: 12,
   waitingPerRoom: 3,         // so that one show cannot fill the line
   speakMs: 20_000,
+  lookMs: 3000,              // to see whether a speech server is there
   downloadMs: 10 * 60_000,   // the first time, `ptts` fetches about 100 MB
   bytes: 16 * 1024 * 1024
 });
@@ -128,10 +129,24 @@ export function createSpeech({ env = process.env, fetch = globalThis.fetch, limi
     return null;
   }
 
+  /** Whether the speech server is there. Not every one has a list of models, so any answer will do. */
+  async function serverAnswers() {
+    try {
+      const response = await fetch(`${serverBase()}/models`, { headers: serverKey(), signal: AbortSignal.timeout(limits.lookMs) });
+      await response.body?.cancel();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const serverBase = () => env.TTS_BASE_URL.replace(/\/+$/, '');
+  const serverKey = () => (env.TTS_API_KEY ? { Authorization: `Bearer ${env.TTS_API_KEY}` } : {});
+
   /** @returns {Promise<{ ready: boolean, message: string|null }>} */
   async function status() {
     let message = null;
-    if (env.TTS_BASE_URL) message = env.TTS_MODEL ? null : NO_MODEL_SET;
+    if (env.TTS_BASE_URL) message = !env.TTS_MODEL ? NO_MODEL_SET : await serverAnswers() ? null : UNREACHABLE;
     else if (!await program()) message = env.TTS_COMMAND ? NOT_FOUND : MISSING;
     return { ready: !message, message };
   }
@@ -211,9 +226,9 @@ export function createSpeech({ env = process.env, fetch = globalThis.fetch, limi
     tooLong.addEventListener('abort', end);
     let response;
     try {
-      response = await fetch(`${env.TTS_BASE_URL.replace(/\/+$/, '')}/audio/speech`, {
+      response = await fetch(`${serverBase()}/audio/speech`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(env.TTS_API_KEY && { Authorization: `Bearer ${env.TTS_API_KEY}` }) },
+        headers: { 'Content-Type': 'application/json', ...serverKey() },
         body: JSON.stringify({ model: env.TTS_MODEL, voice: has.includes(voice) ? voice : has[0], input: text, response_format: 'wav' }),
         signal: stop.signal
       });
