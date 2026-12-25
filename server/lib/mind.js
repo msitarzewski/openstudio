@@ -15,6 +15,7 @@
  */
 
 import os from 'node:os';
+import { setTimeout as pause } from 'node:timers/promises';
 
 /** The language model gave nothing useful. The message can be shown to a person. */
 export class MindError extends Error {
@@ -31,6 +32,8 @@ const LOOK_MS = 3000;
 const TRUST_MS = 30_000;       // how long an answer to "is it there?" stays true
 const TRUST_FAILURE_MS = 3000;
 const ANSWER_MS = 60_000;
+const NOT_YET_TRIES = 5;       // a 503 says "not now": llama.cpp while it loads a model, Lucid while a helper connects
+const NOT_YET_MS = 2000;
 const MEMORY_SHARE = 0.6;      // a larger model would leave no room for the show
 const NOT_FOR_CHAT = /embed|rerank|whisper|phonon|tts|speech|audio|ocr|guard|moderation|diffusion|image|bge-|minilm/i;
 const FOR_CODE = /cod(e|er|ing)\b/i;
@@ -113,8 +116,9 @@ async function* events(body) {
  * @param {object} [options]
  * @param {object} [options.env] - where the LLM_ settings are
  * @param {typeof globalThis.fetch} [options.fetch]
+ * @param {number} [options.notYetMs] - how long to wait before asking a server again that says "not now"
  */
-export function createMind({ env = process.env, fetch = globalThis.fetch } = {}) {
+export function createMind({ env = process.env, fetch = globalThis.fetch, notYetMs = NOT_YET_MS } = {}) {
   let known = null;       // { target, error, at }: what the last look found
   let looking = null;
   let streams = 0;        // answers that somebody is listening to right now
@@ -212,9 +216,16 @@ export function createMind({ env = process.env, fetch = globalThis.fetch } = {})
 
   /** Send a request. Settings that this server does not know are left out the second time. */
   async function send(target, body, signal) {
-    const post = (more) => fetch(`${target.base}/chat/completions`, {
-      method: 'POST', headers: headers(), body: JSON.stringify({ model: target.model, ...body, ...more }), signal
-    });
+    const post = async (more) => {
+      for (let tries = 1; ; tries += 1) {
+        const response = await fetch(`${target.base}/chat/completions`, {
+          method: 'POST', headers: headers(), body: JSON.stringify({ model: target.model, ...body, ...more }), signal
+        });
+        if (response.status !== 503 || tries === NOT_YET_TRIES) return response;
+        await response.body?.cancel();
+        await pause(notYetMs, undefined, { signal });
+      }
+    };
     const brisk = { reasoning_effort: 'none', ...(!target.base.includes(':11434') && { chat_template_kwargs: { enable_thinking: false } }) };
     const plain = { response_format: undefined, messages: inWords(body) };
     let response = await post(target.extras ? brisk : plain);

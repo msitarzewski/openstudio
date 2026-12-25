@@ -652,6 +652,25 @@ test('a server that refuses unknown settings as LUCID does gets the form of the 
   assert.equal(model.requests.at(-1).messages[0].content, 'Be brief.');
 });
 
+test('a server that says "not now" is asked again, a few times', async () => {
+  let answers = [503, 422, 503, 200];
+  const asked = [];
+  const mind = createMind({ env: { LLM_BASE_URL: 'http://model/v1' }, notYetMs: 5, fetch: async (url, { body } = {}) => {
+    if (!url.endsWith('/completions')) return new Response(url.endsWith('/v1/models') ? '{"data":[{"id":"chat"}]}' : '', { status: url.endsWith('/v1/models') ? 200 : 404 });
+    asked.push('reasoning_effort' in JSON.parse(body));
+    return new Response('{"choices":[{"message":{"content":"{\\"topic\\":\\"boats\\"}"}}]}', { status: answers.shift() });
+  } });
+  assert.deepEqual(await mind.ask({ system: 's', content: 'c' }), { topic: 'boats' });
+  assert.deepEqual(asked, [true, true, false, false]);
+  answers = Array(9).fill(503);
+  await assert.rejects(mind.ask({ system: 's', content: 'c' }), /error \(503\)/);
+  assert.equal(answers.length, 4);
+  answers = Array(9).fill(503);
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 8);
+  await assert.rejects(mind.ask({ system: 's', content: 'c', signal: stop.signal }), error => error.stopped === true);
+});
+
 test('a server that cannot be used does not end the search, unless it is the one in the settings', async () => {
   // LM Studio is on port 1234 and Ollama on 11434; each is a status, or a list of models
   const status = (lmStudio, ollama, env = {}) => createMind({

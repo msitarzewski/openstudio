@@ -7,6 +7,7 @@ and never need them: most stations have none.
 ## Outcome
 - Settings that a model server refuses are left out also after a 422 (Lucid), and the
   form of the answer is then asked for in words (`server/lib/mind.js` `inWords()`)
+- A 503 means "not now", so the server is asked up to five times, two seconds apart
 - The producer waits 90 s for an answer; a real one took 44 s
 - `AI_OWN_SHOW_ONLY=1` keeps model and voice for the station's own show. A key does the
   same, as before. One rule for all: `aiIsFor` in `server/lib/websocket-server.js`
