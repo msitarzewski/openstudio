@@ -35,7 +35,7 @@ export const PRODUCER_LIMITS = Object.freeze({
   pauseMs: 2_500,
   leastGapMs: 12_000,       // between two looks at the same show
   longestWaitMs: 45_000,    // even a slow conversation is looked at this often
-  answerMs: 45_000,         // a model that has to be loaded first needs most of it
+  answerMs: 90_000,         // a model on modest hardware needs half of it, and one that has to be loaded first more
   failures: 2,              // in a row, before the producer is called unavailable
   retryMs: 60_000,          // without a model, doubling...
   retryMostMs: 10 * 60_000, // ...up to this
@@ -96,7 +96,7 @@ const SCHEMA = {
 };
 
 const NO_CAPTIONS = 'The producer cannot follow the show.';
-const ONLY_OWN_SHOW = 'On this station the producer\'s notes cost money, so only the station\'s own show has them. Put this show on the station with your station key.';
+const ONLY_OWN_SHOW = 'On this station only the station\'s own show gets the producer\'s notes. Put this show on the station with your station key.';
 const NO_MODEL = 'The producer needs a language model, and this station has none running.';
 
 // Languages without spaces between words are compared letter by letter
@@ -172,7 +172,7 @@ export class Producer {
    * @param {(roomId: string, notes: { id: string, segments: object[], moments: object[] }) => Promise<boolean>} [options.keep]
    *   Keep these with the recordings, instead of what had the same id. False when there are no recordings (yet).
    * @param {(roomId: string) => boolean} [options.isPriority] - the show on the station's own address goes first
-   * @param {(roomId: string) => boolean} [options.mayUse] - false when the model costs the station money, and this is not its own show
+   * @param {(roomId: string) => boolean} [options.mayUse] - false when the station keeps its model for its own show, and this is not it
    * @param {object} [options.limits] - changes to PRODUCER_LIMITS
    * @param {() => number} [options.now]
    * @param {object} [options.timers] - setTimeout, clearTimeout

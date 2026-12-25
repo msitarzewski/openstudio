@@ -48,8 +48,13 @@ export const captions = new LiveCaptions({
 
 const isPriority = (roomId) => station?.isOnStation(roomId) ?? false;
 
-/** With a key, every answer costs the owner of the station money. Anyone can start a show, so then only their own may ask. */
-const mayUse = (roomId) => !(process.env.LLM_API_KEY || process.env.TTS_API_KEY) || isPriority(roomId);
+/**
+ * Anyone can start a show. The owner can keep the AI for their own (AI_OWN_SHOW_ONLY=1),
+ * and with a key it is always so, because then every answer costs them money.
+ * @param {boolean} own - whether this is, or was, the station's own show
+ */
+export const aiIsFor = (own) => own || !(process.env.AI_OWN_SHOW_ONLY === '1' || process.env.LLM_API_KEY || process.env.TTS_API_KEY);
+const mayUse = (roomId) => aiIsFor(isPriority(roomId));
 
 /** What somebody is called at the table, for their recordings. */
 export const nameIn = (roomId, peerId) => roomManager.getRoom(roomId)?.getParticipant(peerId)?.name;

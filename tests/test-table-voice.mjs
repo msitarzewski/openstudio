@@ -73,7 +73,7 @@ const modelServer = http.createServer(async (req, res) => {
   let body = '';
   for await (const piece of req) body += piece;
   body = JSON.parse(body);
-  if (model.refuses?.some(key => key in body)) return res.writeHead(400).end('{}');
+  if (model.refuses?.some(key => key in body)) return res.writeHead(model.refusal ?? 400).end('{}');
   if (model.status !== 200) return res.writeHead(model.status).end('{}');
   if (!body.stream) {
     model.requests.push(body);
@@ -119,7 +119,7 @@ before(async () => {
 beforeEach(() => {
   process.env.LLM_BASE_URL = `http://127.0.0.1:${modelServer.address().port}/v1`;
   process.env.TTS_COMMAND = program;
-  Object.assign(model, { answer: ['Hello there, everybody.'], requests: [], status: 200, hang: false, refuses: null, slowToLoad: false, room: null, warmed: false });
+  Object.assign(model, { answer: ['Hello there, everybody.'], requests: [], status: 200, hang: false, refuses: null, refusal: 400, slowToLoad: false, room: null, warmed: false });
   rmSync(spokenLog, { force: true });
 });
 
@@ -129,6 +129,7 @@ afterEach(async () => {
   sockets.clear();
   ownShow = null;
   delete process.env.LLM_API_KEY;
+  delete process.env.AI_OWN_SHOW_ONLY;
   await until(() => tableVoice.stats().voices === 0 && tableVoice.stats().work === 0, 'every table to be empty');
 });
 
@@ -470,6 +471,34 @@ test('without a speech program or a model it says what is missing', async () => 
   });
 });
 
+test('a speech server is used when it is there, and missed before anyone sits down', async () => {
+  const asked = [];
+  const wav = writeWav({ pcm: Buffer.alloc(4800, 1), rate: 24000, channels: 1 });
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const piece of req) body += piece;
+    if (req.url !== '/v1/audio/speech') return res.writeHead(404).end(); // not every server lists its models
+    asked.push(JSON.parse(body));
+    res.end(wav);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const env = { TTS_BASE_URL: `http://127.0.0.1:${server.address().port}/v1/`, TTS_VOICES: 'Delia,Maeve' };
+  assert.match((await createSpeech({ env }).status()).message, /TTS_MODEL/);
+  env.TTS_MODEL = 'small-voice';
+  const speech = createSpeech({ env });
+  assert.deepEqual(await speech.status(), { ready: true, message: null });
+  assert.equal((await speech.speak('Hello.', { voice: 'Maeve' })).duration, 0.1);
+  await speech.speak('Hello.', { voice: 'Russell' });
+  assert.deepEqual(asked.map(({ model: name, voice, input }) => [name, voice, input]), [['small-voice', 'Maeve', 'Hello.'], ['small-voice', 'Delia', 'Hello.']]);
+
+  server.closeAllConnections?.();
+  await new Promise(resolve => server.close(resolve));
+  const { ready, message } = await speech.status();
+  assert.equal(ready, false);
+  assert.match(message, /speech server cannot be reached/);
+  await assert.rejects(speech.speak('Hello.', { voice: 'Maeve' }), /cannot be reached/);
+});
+
 test('when the model or the program fails, hosts are told and it goes on listening', async () => {
   const { host } = await seated();
   model.status = 500;
@@ -606,6 +635,42 @@ test('the mind chooses a chat model, and does without settings a server does not
   await assert.rejects(mind.ask({ system: 's', content: 'c', signal: stop.signal }), error => error.stopped === true);
 });
 
+test('a server that refuses unknown settings as LUCID does gets the form of the answer in words', async () => {
+  const mind = createMind({ env: { LLM_BASE_URL: process.env.LLM_BASE_URL } });
+  Object.assign(model, { refuses: ['reasoning_effort', 'chat_template_kwargs', 'response_format'], refusal: 422, answer: ['{"topic": "boats"}'] });
+  const schema = { type: 'object', properties: { topic: { type: 'string' } }, required: ['topic'] };
+  for (const time of ['first', 'second']) assert.deepEqual(await mind.ask({ system: 'Be brief.', content: 'c', schema }), { topic: 'boats' }, time);
+  assert.equal(model.requests.length, 2, 'the settings are tried only once');
+  for (const { messages } of model.requests) {
+    assert.ok(messages[0].content.startsWith('Be brief.') && messages[0].content.includes(JSON.stringify(schema)));
+    assert.deepEqual(messages[1], { role: 'user', content: 'c' });
+  }
+  model.answer = ['Hi.'];
+  let said = '';
+  for await (const piece of mind.stream({ system: 'Be brief.', messages: [{ role: 'user', content: 'c' }] })) said += piece;
+  assert.equal(said, 'Hi.');
+  assert.equal(model.requests.at(-1).messages[0].content, 'Be brief.');
+});
+
+test('a server that says "not now" is asked again, a few times', async () => {
+  let answers = [503, 422, 503, 200];
+  const asked = [];
+  const mind = createMind({ env: { LLM_BASE_URL: 'http://model/v1' }, notYetMs: 5, fetch: async (url, { body } = {}) => {
+    if (!url.endsWith('/completions')) return new Response(url.endsWith('/v1/models') ? '{"data":[{"id":"chat"}]}' : '', { status: url.endsWith('/v1/models') ? 200 : 404 });
+    asked.push('reasoning_effort' in JSON.parse(body));
+    return new Response('{"choices":[{"message":{"content":"{\\"topic\\":\\"boats\\"}"}}]}', { status: answers.shift() });
+  } });
+  assert.deepEqual(await mind.ask({ system: 's', content: 'c' }), { topic: 'boats' });
+  assert.deepEqual(asked, [true, true, false, false]);
+  answers = Array(9).fill(503);
+  await assert.rejects(mind.ask({ system: 's', content: 'c' }), /error \(503\)/);
+  assert.equal(answers.length, 4);
+  answers = Array(9).fill(503);
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 8);
+  await assert.rejects(mind.ask({ system: 's', content: 'c', signal: stop.signal }), error => error.stopped === true);
+});
+
 test('a server that cannot be used does not end the search, unless it is the one in the settings', async () => {
   // LM Studio is on port 1234 and Ollama on 11434; each is a status, or a list of models
   const status = (lmStudio, ollama, env = {}) => createMind({
@@ -737,11 +802,11 @@ test('questions and voices cannot follow each other in a flood', async () => {
   assert.match((await host.next('error')).message, /Wait two seconds/);
 });
 
-test('when answers cost money, only the show on the station has an AI voice', async () => {
+for (const [setting, value] of [['LLM_API_KEY', 'secret'], ['AI_OWN_SHOW_ONLY', '1']]) test(`with ${setting}, only the show on the station has an AI voice`, async () => {
   const early = await seated();
-  process.env.LLM_API_KEY = 'secret';
+  process.env[setting] = value;
   early.host.send({ type: 'ask-voice' });
-  assert.match((await early.host.next('error')).message, /costs money/);
+  assert.match((await early.host.next('error')).message, /only while this show is the station's own/);
   say(early.roomId, 'Ava, how long is the quay?');
   await early.host.none('voice-state');
   assert.equal(model.requests.length, 0);
@@ -749,7 +814,7 @@ test('when answers cost money, only the show on the station has an AI voice', as
   const { host } = await openStudio();
   host.send({ type: 'seat-voice', name: 'Ava', voice: 'Delia' });
   const { message } = await host.next('error');
-  assert.match(message, /costs money.*station key/);
+  assert.match(message, /only the station's own show.*station key/);
   assert.doesNotMatch(message, /secret/);
   host.send({ type: 'claim-station', title: 'Boats', stationKey: 'x' });
   await host.next('station-claimed');

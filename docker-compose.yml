@@ -51,6 +51,11 @@ services:
       - LLM_BASE_URL=${LLM_BASE_URL:-}
       - LLM_MODEL=${LLM_MODEL:-}
       - LLM_API_KEY=${LLM_API_KEY:-}
+      - TTS_BASE_URL=${TTS_BASE_URL:-}
+      - TTS_MODEL=${TTS_MODEL:-}
+      - TTS_VOICES=${TTS_VOICES:-}
+      - TTS_API_KEY=${TTS_API_KEY:-}
+      - AI_OWN_SHOW_ONLY=${AI_OWN_SHOW_ONLY:-}
       - JWT_SECRET=${JWT_SECRET:-}
       - ROOM_TTL_MS=${ROOM_TTL_MS:-0}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}

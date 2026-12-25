@@ -31,3 +31,8 @@
 ### 2026-12-24: Security before the deploy
 - Reviewed server, browser code, dependencies and production host; fixed what was found
 - See: [241226_security-before-deploy.md](./241226_security-before-deploy.md)
+
+### 2026-12-24: AI without assumptions
+- More model servers work, the owner can keep the AI for their own show, and a station
+  with none of it is tested as a whole
+- See: [241226_ai-without-assumptions.md](./241226_ai-without-assumptions.md)

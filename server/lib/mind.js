@@ -15,6 +15,7 @@
  */
 
 import os from 'node:os';
+import { setTimeout as pause } from 'node:timers/promises';
 
 /** The language model gave nothing useful. The message can be shown to a person. */
 export class MindError extends Error {
@@ -31,6 +32,8 @@ const LOOK_MS = 3000;
 const TRUST_MS = 30_000;       // how long an answer to "is it there?" stays true
 const TRUST_FAILURE_MS = 3000;
 const ANSWER_MS = 60_000;
+const NOT_YET_TRIES = 5;       // a 503 says "not now": llama.cpp while it loads a model, Lucid while a helper connects
+const NOT_YET_MS = 2000;
 const MEMORY_SHARE = 0.6;      // a larger model would leave no room for the show
 const NOT_FOR_CHAT = /embed|rerank|whisper|phonon|tts|speech|audio|ocr|guard|moderation|diffusion|image|bge-|minilm/i;
 const FOR_CODE = /cod(e|er|ing)\b/i;
@@ -87,6 +90,14 @@ function readJson(text, schema) {
   throw new MindError(UNUSABLE);
 }
 
+/** The messages for a server that cannot be told the form of the answer: then the instructions say it. */
+function inWords({ messages, response_format: form }) {
+  if (!form) return messages;
+  const [system, ...rest] = messages;
+  const rule = `Answer with one JSON object and nothing else. It must fit this JSON schema:\n${JSON.stringify(form.json_schema.schema)}`;
+  return [{ ...system, content: `${system.content}\n\n${rule}` }, ...rest];
+}
+
 /** The pieces of a streamed answer, as the objects in its "data:" lines. */
 async function* events(body) {
   const decoder = new TextDecoder();
@@ -105,8 +116,9 @@ async function* events(body) {
  * @param {object} [options]
  * @param {object} [options.env] - where the LLM_ settings are
  * @param {typeof globalThis.fetch} [options.fetch]
+ * @param {number} [options.notYetMs] - how long to wait before asking a server again that says "not now"
  */
-export function createMind({ env = process.env, fetch = globalThis.fetch } = {}) {
+export function createMind({ env = process.env, fetch = globalThis.fetch, notYetMs = NOT_YET_MS } = {}) {
   let known = null;       // { target, error, at }: what the last look found
   let looking = null;
   let streams = 0;        // answers that somebody is listening to right now
@@ -204,14 +216,22 @@ export function createMind({ env = process.env, fetch = globalThis.fetch } = {})
 
   /** Send a request. Settings that this server does not know are left out the second time. */
   async function send(target, body, signal) {
-    const post = (more) => fetch(`${target.base}/chat/completions`, {
-      method: 'POST', headers: headers(), body: JSON.stringify({ model: target.model, ...body, ...more }), signal
-    });
+    const post = async (more) => {
+      for (let tries = 1; ; tries += 1) {
+        const response = await fetch(`${target.base}/chat/completions`, {
+          method: 'POST', headers: headers(), body: JSON.stringify({ model: target.model, ...body, ...more }), signal
+        });
+        if (response.status !== 503 || tries === NOT_YET_TRIES) return response;
+        await response.body?.cancel();
+        await pause(notYetMs, undefined, { signal });
+      }
+    };
     const brisk = { reasoning_effort: 'none', ...(!target.base.includes(':11434') && { chat_template_kwargs: { enable_thinking: false } }) };
-    let response = await post(target.extras ? brisk : { response_format: undefined });
-    if (response.status === 400 && target.extras) {
+    const plain = { response_format: undefined, messages: inWords(body) };
+    let response = await post(target.extras ? brisk : plain);
+    if ([400, 422].includes(response.status) && target.extras) {
       await response.body?.cancel();
-      response = await post({ response_format: undefined });
+      response = await post(plain);
       if (response.ok) target.extras = false;
     }
     if (response.ok) return response;

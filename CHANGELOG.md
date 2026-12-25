@@ -42,6 +42,9 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 
 - **Each browser makes its own mix-minus.** Return feeds are gone, and with them the lost-feed problem of issue #16.
 - **`npm start` now reads `.env`.** Behind a proxy, set `TRUST_PROXY`.
+- **`AI_OWN_SHOW_ONLY=1`** keeps the language model and the AI voice for the show on the station's own address. Before, only setting a key did that. Suggested show notes in the editor now follow the same rule, also with a key.
+- **More language model servers work**, such as Lucid: settings that a server refuses are left out, also when it answers 422, and the form of the answer is then asked for in words. A server that says "not now" (503) is asked again. The producer waits up to 90 seconds for a slow model.
+- **A speech server that is not running is noticed** before the AI voice sits down, not after.
 - Recordings are deleted after 7 days, unpublished episodes after 90. Both can be changed in `.env`.
 
 ### Security

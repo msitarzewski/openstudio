@@ -5,11 +5,13 @@
  *   node --test tests/test-show.mjs
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { createRequire } from 'node:module';
 
@@ -51,9 +53,12 @@ after(() => {
   setTimeout(() => process.exit(process.exitCode ?? 0), 100).unref();
 });
 
+// The smallest broadcast that counts as one
+const webm = Buffer.from('1a45dfa380' + '18538067' + '01ffffffffffffff' + '1f43b675' + '01ffffffffffffff' + 'e78100', 'hex');
+
 /** A browser tab, reduced to its messages. */
-async function connect(peerId = randomUUID(), roomToken) {
-  const ws = new WebSocket(url);
+async function connect(peerId = randomUUID(), roomToken, address = url) {
+  const ws = new WebSocket(address);
   sockets.add(ws);
   const inbox = [];
   const waiters = new Set();
@@ -251,7 +256,6 @@ test('on air means listeners can hear it; ending the show stops everything', asy
   assert.equal(relay.info(roomId).live, false);
 
   // EBML header, then a Segment of unknown size holding one Cluster
-  const webm = Buffer.from('1a45dfa380' + '18538067' + '01ffffffffffffff' + '1f43b675' + '01ffffffffffffff' + 'e78100', 'hex');
   host.send({ type: 'stream-chunk', chunk: webm.toString('base64') });
   let state = await guest.next('on-air');
   if (state.status !== 'live') state = await guest.next('on-air');
@@ -462,9 +466,68 @@ test('a made-up message type is neither repeated nor logged as it came', async (
   assert.ok(lines.every(line => !line.includes('made up')));
 });
 
+test('a station with no ffmpeg, whisper, model or voice still runs a whole show', async () => {
+  const nowhere = path.join(process.env.DATA_DIR, 'bare');
+  const port = await new Promise((resolve) => {
+    const probe = http.createServer().listen(0, '127.0.0.1', () => {
+      const free = probe.address().port;
+      probe.close(() => resolve(free));
+    });
+  });
+  // Set and wrong is as good as missing, whatever this computer or its .env has
+  const station = spawn(process.execPath, [fileURLToPath(new URL('../server/server.js', import.meta.url))], {
+    env: {
+      PATH: nowhere, HOME: nowhere, DATA_DIR: nowhere, PORT: port, BIND_ADDRESS: '127.0.0.1', JWT_SECRET: 'x',
+      WHISPER_BIN: path.join(nowhere, 'whisper'), WHISPER_MODEL: path.join(nowhere, 'model'),
+      LLM_BASE_URL: 'http://127.0.0.1:9/v1', LLM_API_KEY: '', TTS_COMMAND: '', TTS_BASE_URL: '', TTS_API_KEY: '', AI_OWN_SHOW_ONLY: '', ICECAST_ENABLED: ''
+    }
+  });
+  let log = '';
+  for (const output of [station.stdout, station.stderr]) output.on('data', (text) => { log += text; });
+  const ended = new Promise(resolve => station.once('exit', resolve));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    while (!await fetch(`${base}/health`).then(({ ok }) => ok, () => false)) {
+      assert.equal(station.exitCode, null, log);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const join = () => connect(randomUUID(), undefined, base.replace('http', 'ws'));
+    const host = await join();
+    host.send({ type: 'create-or-join-room', role: 'host', name: 'Harry', greenRoom: true, resumable: true });
+    const { roomId } = await host.next('room-created');
+    const guest = await join();
+    knock(guest, roomId);
+    await host.next('guest-waiting');
+    host.send({ type: 'admit-guest', peerId: guest.peerId });
+    await guest.next('room-joined');
+
+    host.send({ type: 'start-stream', mimeType: 'audio/webm;codecs=opus' });
+    host.send({ type: 'stream-chunk', chunk: webm.toString('base64') });
+    let state = await guest.next('on-air');
+    while (state.status !== 'live') state = await guest.next('on-air');
+    // What needs a missing part says so, and nothing else stops
+    const captions = await fetch(`${base}/api/live/${roomId}/captions`);
+    assert.equal(captions.status, 200);
+    let told = '';
+    for await (const piece of captions.body) if ((told += Buffer.from(piece)).includes('unavailable')) break;
+    let notes = await host.next('producer-notes');
+    while (notes.status !== 'unavailable') notes = await host.next('producer-notes');
+    assert.match(notes.message, /No language model can be reached/);
+    host.send({ type: 'seat-voice', name: 'Ava', voice: 'Delia' });
+    assert.match((await host.next('error')).message, /No language model can be reached/);
+    assert.equal((await (await fetch(`${base}/api/live/${roomId}`)).json()).live, true);
+    await guest.none('room-closed');
+  } finally {
+    station.kill('SIGTERM');
+  }
+  assert.equal(await ended, 0, log);
+  assert.doesNotMatch(log, /Uncaught|Unhandled/);
+});
+
 test('a connection that ignores the rate limit is cut', async () => {
+  // Seen from the server: the end of a cut connection does not always reach the one that is still sending
+  const closed = new Promise(resolve => wss.once('connection', ws => ws.once('close', resolve)));
   const flood = await connect();
-  const closed = new Promise(resolve => flood.ws.once('close', resolve));
   for (let i = 0; i < 2100; i++) flood.send({ type: 'ping' });
   await closed;
 });
