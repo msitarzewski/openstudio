@@ -65,6 +65,7 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 ### Fixed
 
 - **Muting in the green room now holds** when the host brings you in, and through a station restart.
+- **A language model that is missing for a moment no longer costs a show its producer.** It is looked for again after 5 seconds instead of a minute, and a new show no longer opens with the error of an earlier one.
 
 - **Interrupted model downloads are no longer cached as success.** `setup-ai.sh` wrote the 1.5 GB model straight to its final path, so a dropped transfer left a truncated file that every later run accepted as valid — and because `capabilities.js` detects the model with a bare `existsSync`, the UI would un-gate Transcribe over a corrupt model. Downloads now land in `models/ggml-medium.bin.part`, are size-checked, and only then renamed into place.
 - **`setup-ai.sh` no longer sources `.env` as shell.** Sourcing executed the file, so a `JWT_SECRET` containing `$` aborted the script under `set -u` and a value with spaces ran as a command. Only the three `LLM_*` keys are read now, and unrelated secrets are left untouched.
