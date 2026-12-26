@@ -499,6 +499,53 @@ test('without a model it says so once, follows no captions, and tries again now 
   assert.equal((await studio.look({ threads: [promise("I'll tell you about the boat later")] })).threads.length, 1);
 });
 
+test('a model that is missing for a moment is found again within seconds', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const studio = await onAir({ ready: false });
+  assert.equal(studio.notes().status, 'unavailable');
+  studio.mind.ready = true;
+  await studio.wait(6);
+  assert.equal(studio.notes().status, 'listening');
+  assert.equal(studio.captions.watching, 1);
+});
+
+test('a new show does not begin with the problem of an earlier one', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const studio = await onAir({ ready: false });
+  await studio.wait(3600);
+  studio.producer.stop(ROOM);
+  studio.mind.ready = true;
+  studio.sent.length = 0;
+  studio.producer.start(ROOM);
+  await settle();
+  assert.deepEqual(studio.sent.map(({ status }) => status), ['listening']);
+  assert.equal(studio.captions.watching, 1);
+
+  // Without a model after all, it is looked for as often as in a first show
+  studio.producer.stop(ROOM);
+  studio.mind.ready = false;
+  studio.producer.start(ROOM);
+  await settle();
+  assert.equal(studio.notes().status, 'unavailable');
+  studio.mind.ready = true;
+  await studio.wait(6);
+  assert.equal(studio.notes().status, 'listening');
+});
+
+test('a model that fails to answer still gets a full rest', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const studio = await onAir();
+  studio.mind.answer = () => { throw new Error('The language model took too long.'); };
+  await studio.say('Tom', "I'll tell you about the boat later, I promise.");
+  while (studio.notes().status === 'listening') await studio.wait(1);
+  assert.equal(studio.mind.asked.length, 2);
+  await studio.wait(55);
+  assert.equal(studio.notes().status, 'unavailable');
+  assert.equal(studio.mind.asked.length, 2);
+  await studio.wait(10);
+  assert.equal(studio.mind.asked.length, 3);
+});
+
 test('one failed answer is tried again with the same speech, two in a row are said', async (t) => {
   t.mock.method(console, 'warn', () => {});
   const studio = await onAir();

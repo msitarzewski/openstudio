@@ -37,8 +37,9 @@ export const PRODUCER_LIMITS = Object.freeze({
   longestWaitMs: 45_000,    // even a slow conversation is looked at this often
   answerMs: 90_000,         // a model on modest hardware needs half of it, and one that has to be loaded first more
   failures: 2,              // in a row, before the producer is called unavailable
-  retryMs: 60_000,          // without a model, doubling...
-  retryMostMs: 10 * 60_000, // ...up to this
+  recheckMs: 5_000,         // without a model, look for one again after this long, doubling...
+  retryMs: 60_000,          // rest for a model that gives no answers, doubling...
+  retryMostMs: 10 * 60_000, // ...both up to this
   segmentGapMs: 40_000,     // a shorter part does not belong in a running order
   momentMs: 90_000,
   leastWorth: 3,            // of 5, for a moment
@@ -193,6 +194,7 @@ export class Producer {
     this.timer = null;     // when to look at a show again
     this.notBefore = 0;    // the model gets a rest until then
     this.retryMs = this.limits.retryMs;
+    this.recheckMs = this.limits.recheckMs;
     this.problem = null;   // why there are no notes, for every show
     this.failures = 0;
     this.checking = false;
@@ -223,6 +225,11 @@ export class Producer {
       gone: [],             // { text, n, settled }: taken off the list by a host, settled in the show, or too old
       told: null
     };
+    if (!this.rooms.size) {
+      // What went wrong in an earlier show says nothing about this one
+      this.problem = null;
+      this.recheckMs = this.limits.recheckMs;
+    }
     this.rooms.set(roomId, room);
     this.#announce(room);
     this.#check();
@@ -316,13 +323,19 @@ export class Producer {
     const { ready, message } = await Promise.resolve().then(() => this.mind.status()).catch(() => ({ ready: false }));
     this.checking = false;
     if (!this.rooms.size) return;
-    if (ready) this.#recovered();
-    else this.#giveUp(message || NO_MODEL);
+    if (ready) {
+      this.#recovered();
+      return;
+    }
+    // Looking costs little, and a server's list of models can miss one for a moment
+    this.#giveUp(message || NO_MODEL, this.recheckMs);
+    this.recheckMs = Math.min(this.limits.retryMostMs, this.recheckMs * 2);
   }
 
   #recovered() {
     this.problem = null;
     this.failures = 0;
+    this.recheckMs = this.limits.recheckMs;
     this.#follow();
   }
 
@@ -340,12 +353,12 @@ export class Producer {
     this.#plan();
   }
 
-  #giveUp(problem) {
+  /** @param {number} restMs - until the next try */
+  #giveUp(problem, restMs) {
     if (this.logged !== problem) logger.warn('The producer takes no notes:', problem);
     this.logged = problem;
     this.problem = problem;
-    this.notBefore = this.now() + this.retryMs;
-    this.retryMs = Math.min(this.limits.retryMostMs, this.retryMs * 2);
+    this.notBefore = this.now() + restMs;
     for (const room of this.rooms.values()) {
       room.release?.();
       room.release = null;
@@ -427,7 +440,10 @@ export class Producer {
       if (signal.aborted) return;
       // Once is bad luck. The speech is kept, and read at the next look.
       this.failures += 1;
-      if (this.failures >= this.limits.failures) this.#giveUp(error.message);
+      if (this.failures >= this.limits.failures) {
+        this.#giveUp(error.message, this.retryMs);
+        this.retryMs = Math.min(this.limits.retryMostMs, this.retryMs * 2);
+      }
       return;
     }
     if (signal.aborted) return;
