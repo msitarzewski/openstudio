@@ -226,6 +226,8 @@ export function createEpisodes({
     await fs.rm(folder(episode), { recursive: true, force: true });
   }
 
+  const ofShow = (roomId) => [...episodes.values()].filter((episode) => episode.roomId === roomId);
+
   /** Delete what nobody has opened for a long time. */
   async function sweep() {
     const now = Date.now();
@@ -966,6 +968,7 @@ export function createEpisodes({
     const working = episode.status === 'preparing' || episode.status === 'rendering';
     return {
       id: episode.id,
+      show: episode.roomId,
       title: episode.title,
       description: episode.description,
       author: episode.author,
@@ -1082,6 +1085,7 @@ export function createEpisodes({
       if (!episode.takes.length) throw new Refusal(404, 'There are no recordings for this show.');
       episode.author = episode.takes.find(take => take.peerId === payload.peerId)?.name || '';
       await save(episode);
+      if (!episodes.has(episode.id)) throw new Refusal(404, 'There are no recordings for this show.'); // deleted meanwhile
     } catch (error) {
       await remove(episode);
       throw error;
@@ -1291,6 +1295,18 @@ export function createEpisodes({
     ready,
 
     published,
+
+    /** @returns {Promise<boolean>} whether the public can hear an episode of this show */
+    async isPublished(roomId) {
+      await ready;
+      return ofShow(roomId).some((episode) => episode.published);
+    },
+
+    /** Delete every episode of a show that the public cannot hear. */
+    async removeShow(roomId) {
+      await ready;
+      for (const episode of ofShow(roomId)) if (!episode.published) await remove(episode);
+    },
 
     /**
      * Stop the work under way. It carries on when the station starts again.

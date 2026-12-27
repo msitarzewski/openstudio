@@ -137,6 +137,10 @@ export class TakeRecorder extends EventTarget {
       const end = sent + body.byteLength;
       const final = !recording && (end >= take.size || lost);
       const result = await this._upload(take, sent, body, final);
+      if (result === 'deleted') { // by the host: nothing of it stays here either
+        await this._discard(take);
+        return this._report(take, { sent, failed: true });
+      }
       if (result === 'refused') return this._report(take, { sent, failed: true });
       if (result === null) {
         await sleep(RETRY_MS);
@@ -155,7 +159,18 @@ export class TakeRecorder extends EventTarget {
     this._report(take, { sent, done: true });
   }
 
-  /** @returns {Promise<number|null|'refused'>} bytes the station now holds, or null to try again */
+  /** Stop a take and drop all of it. */
+  async _discard(take) {
+    const entry = this.active.get(take.takeId);
+    if (entry) {
+      if (entry.recorder.state !== 'inactive') entry.recorder.stop();
+      await entry.stopped;
+    }
+    await this._forget(take.takeId, Infinity);
+    await this._delete('takes', take.takeId);
+  }
+
+  /** @returns {Promise<number|null|'refused'|'deleted'>} bytes the station now holds, or null to try again */
   async _upload(take, offset, body, final) {
     const query = new URLSearchParams({
       offset, type: take.mimeType, startedAt: Math.round(take.startedAt), name: take.name, kind: take.kind
@@ -168,6 +183,7 @@ export class TakeRecorder extends EventTarget {
         body
       });
       if (response.ok || response.status === 409) return (await response.json()).size;
+      if (response.status === 410) return 'deleted';
       return response.status >= 500 && response.status !== 507 ? null : 'refused'; // 507: no room left
     } catch {
       return null;

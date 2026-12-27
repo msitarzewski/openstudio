@@ -3,6 +3,7 @@
  * - Shows "That's a wrap" and honest show length
  * - Shows upload progress for this browser's recordings (keep page open / all sent)
  * - For hosts: primary "Edit this show" CTA, track quality indicators (studio original arriving vs internet copy), never blocks downloading
+ * - For hosts: "Delete this show", after a question
  * - "Go live again"
  */
 
@@ -29,7 +30,7 @@ function qualityCopy(quality) {
   }
 }
 
-export function createEndedView({ studio, onGoLiveAgain, onError }) {
+export function createEndedView({ studio, confirmDialog, onGoLiveAgain, onError }) {
   const container = el('main', { className: 'center-screen', id: 'main-content' });
 
   const durationEl = el('div', { className: 'wrap-duration', hidden: true });
@@ -110,6 +111,32 @@ export function createEndedView({ studio, onGoLiveAgain, onError }) {
     onclick: () => onGoLiveAgain(),
   });
 
+  const deleteBtnLabel = el('span', { text: 'Delete this show' });
+  const deleteBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-danger',
+    hidden: true,
+    onclick: async () => {
+      const ok = await confirmDialog.ask({
+        title: 'Delete this show?',
+        message: 'This deletes everyone\u2019s recordings from this station, and any episode you started from them. You cannot undo it.',
+        cancelLabel: 'Keep it',
+        confirmLabel: 'Delete show',
+      });
+      if (!ok) return;
+      deleteBtn.disabled = true;
+      deleteBtnLabel.textContent = 'Deleting\u2026';
+      try {
+        await studio.deleteShow();
+        onGoLiveAgain();
+      } catch (err) {
+        onError(err?.message || 'Could not delete this show.');
+        deleteBtn.disabled = false;
+        deleteBtnLabel.textContent = 'Delete this show';
+      }
+    },
+  }, [icon('trash'), deleteBtnLabel]);
+
   const card = el('section', {
     className: 'booth-card wrap-card',
     'aria-label': 'Show ended',
@@ -125,7 +152,7 @@ export function createEndedView({ studio, onGoLiveAgain, onError }) {
     qualityNoteEl,
     tracksStatusEl,
     trackListEl,
-    el('div', { className: 'wrap-actions' }, [downloadAllBtn, backToLobbyBtn]),
+    el('div', { className: 'wrap-actions' }, [downloadAllBtn, backToLobbyBtn, deleteBtn]),
   ]);
 
   container.appendChild(card);
@@ -176,6 +203,8 @@ export function createEndedView({ studio, onGoLiveAgain, onError }) {
     const canEdit = isHost && typeof studio.editEpisode === 'function' && (tracks.length > 0 || recStatus === 'ready');
     editBtn.hidden = !canEdit;
     downloadAllBtn.className = canEdit ? 'btn' : 'btn btn-primary';
+
+    deleteBtn.hidden = !isHost || typeof studio.deleteShow !== 'function' || recStatus === 'recording';
 
     qualityNoteEl.hidden = !hasNetwork;
     clear(trackListEl);

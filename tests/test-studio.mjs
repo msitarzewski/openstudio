@@ -299,3 +299,40 @@ test('the host can come back to a past show', async () => {
     ['Full-show.webm', 'Harry.webm', 'Jan.webm', 'Nora.webm', 'Paige.webm', 'openstudio.zip']);
   assert.ok(downloads.every(([, size]) => size > 1000));
 });
+
+test('another browser sees nothing of these shows', async () => {
+  const id = await tabs.Harry.evaluate(() => studio.state.pastShows.at(-1).id);
+  const stranger = await browser.newContext();
+  try {
+    const page = await stranger.newPage();
+    await page.goto(`${url}/lab/bare?name=Eve#${id}`); // even with the link that every guest had
+    await page.waitForFunction(() => window.studio?.state.server === 'ready');
+    assert.deepEqual(await page.evaluate(() => studio.state.pastShows), []);
+    await assert.rejects(page.evaluate((room) => studio.openPastShow(room), id), /no longer kept/);
+    assert.equal(await page.evaluate(async (room) => (await fetch(`/api/takes/${room}`)).status, id), 401);
+  } finally {
+    await stranger.close();
+  }
+});
+
+test('the host deletes a show, and it is gone for everyone', async () => {
+  const page = tabs.Harry;
+  const { id, before } = await page.evaluate(() => ({ id: studio._show.roomId, before: studio.state.pastShows.length }));
+  // A guest whose last part was never sent
+  const leftOver = { takeId: '11111111-2222-4333-8444-555555555555', kind: 'voice', name: 'Harry', mimeType: 'audio/webm;codecs=opus', size: 3, final: true };
+  await page.evaluate(async ({ take, room }) => {
+    const { token } = studio._show;
+    await studio.takes._put('takes', { ...take, roomId: room, token, startedAt: Date.now() });
+    await studio.takes._put('pieces', { takeId: take.takeId, offset: 0, bytes: new Uint8Array(3).buffer });
+    await studio.deleteShow();
+  }, { take: leftOver, room: id });
+  const now = await state('Harry');
+  assert.equal(now.pastShows.length, before - 1);
+  assert.ok(!now.pastShows.some(show => show.id === id));
+  assert.deepEqual(now.recording.tracks, []);
+  await page.evaluate(() => studio.takes.resume());
+  await until('the unsent part to be dropped', () => page.evaluate(async () => !(await studio.takes._getAll('takes')).length && !(await studio.takes._getAll('pieces')).length));
+  await page.reload();
+  await page.waitForFunction(() => window.studio?.state.server === 'ready');
+  assert.ok(!(await state('Harry')).pastShows.some(show => show.id === id), 'also after a reload');
+});
