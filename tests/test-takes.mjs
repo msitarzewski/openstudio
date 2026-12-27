@@ -23,7 +23,9 @@ const limits = { pieceBytes: 200000, takeBytes: 300000, takesPerRoom: 8, guestTa
 const now = Date.now();
 let onStation = null;
 const names = new Map(); // peerId -> name at the table
-const options = { dir, verifyToken, limits, clientIp: req => req.headers['x-test-ip'] || req.headers.authorization, isPriority: roomId => roomId === onStation, nameIn: (roomId, peerId) => names.get(peerId) };
+const [live, published, removed] = [new Set(), new Set(), []];
+const episodes = { isPublished: async roomId => published.has(roomId), removeShow: async roomId => { if (!removed.includes(roomId)) removed.push(roomId); } };
+const options = { dir, episodes, isLive: roomId => live.has(roomId), verifyToken, limits, clientIp: req => req.headers['x-test-ip'] || req.headers.authorization, isPriority: roomId => roomId === onStation, nameIn: (roomId, peerId) => names.get(peerId) };
 const takes = createTakes(options);
 const server = http.createServer((req, res) => {
   if (!takes.handle(req, res)) res.writeHead(404).end();
@@ -137,6 +139,39 @@ test('nobody reaches recordings that are not theirs', async () => {
   assert.equal((await fetch(`${base}/${roomId}`, { headers: crew })).status, 401, 'an outside agent');
   const host = person(roomId, 'host');
   assert.equal((await fetch(`${base}/${roomId}/..%2f..%2fsecret`, { headers: host.headers })).status, 404, 'a path trick');
+});
+
+test('only its host deletes a show, all of it, and late pieces do not bring it back', async () => {
+  const [roomId, other] = [randomUUID(), randomUUID()];
+  const [nora, ops, host] = [person(roomId), person(roomId, 'ops'), person(roomId, 'host')];
+  const [late, kept] = [randomUUID(), randomUUID()];
+  await send(nora, roomId, late, 0, 'abc');
+  await send(host, roomId, randomUUID(), 0, 'mix', { kind: 'mix' });
+  await takes.keepNotes(roomId, { id: 'x', segments: [], moments: [] });
+  await send(person(other), other, kept, 0, 'abc');
+  const remove = (who, room = roomId) => fetch(`${base}/${room}`, { method: 'DELETE', headers: who.headers });
+
+  assert.equal((await remove(nora)).status, 403, 'a guest');
+  assert.equal((await remove(ops)).status, 403, 'a co-host');
+  assert.equal((await remove(person(other, 'host'))).status, 403, 'the host of another show');
+  assert.equal((await fetch(`${base}/${roomId}`, { method: 'DELETE' })).status, 401, 'a stranger');
+  live.add(roomId);
+  assert.equal((await remove(host)).status, 409, 'while it runs');
+  live.delete(roomId);
+  published.add(roomId);
+  assert.match((await (await remove(host)).json()).error, /published/);
+  published.delete(roomId);
+  assert.equal((await takes.list(roomId)).length, 2, 'nothing was deleted until now');
+
+  assert.deepEqual(await (await remove(host)).json(), { deleted: true });
+  assert.deepEqual(removed, [roomId], 'its episodes too');
+  assert.deepEqual(readdirSync(path.join(dir, roomId)), ['deleted']);
+  assert.equal((await send(nora, roomId, late, 3, 'def')).status, 410);
+  assert.equal((await send(nora, roomId, randomUUID(), 0, 'abc')).status, 410);
+  await takes.keepVoice(roomId, { peerId: 'ai-1', name: 'Ava', startedAt: now, wav: Buffer.alloc(100) });
+  assert.deepEqual(readdirSync(path.join(dir, roomId)), ['deleted']);
+  assert.equal((await remove(host)).status, 200, 'a second click');
+  assert.equal((await takes.list(other)).length, 1, 'other shows stay');
 });
 
 test('sizes and numbers are limited, and a guest cannot pose as the mix', async () => {

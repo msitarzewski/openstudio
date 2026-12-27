@@ -15,6 +15,7 @@ import { Crew } from './crew.js';
 import { RecordingManager } from './recording-manager.js';
 import { RTCManager } from './rtc-manager.js';
 import { Seating } from './seating.js';
+import { deleteShow, loadShows, saveShow } from './shows.js';
 import { SignalingClient } from './signaling-client.js';
 import { TableVoice } from './table-voice.js';
 import { TakeRecorder } from './take-recorder.js';
@@ -33,8 +34,6 @@ const MAX_CUES = 20;
 const HANDOVER_MS = 1500;
 const HOST_RETURN_MS = 60000;
 const SESSION_KEY = 'openstudio-session';
-const SHOWS_KEY = 'openstudio-shows';
-const KEEP_SHOWS_MS = 7 * 24 * 3600 * 1000; // as long as the station keeps recordings
 
 const MIC_ERRORS = {
   NotAllowedError: 'Your browser is blocking the microphone. Allow it from the address bar, then try again.',
@@ -71,7 +70,7 @@ export class Studio extends EventTarget {
       direction: null, // what I just told the studio to do: { id, text, undo }
       mics: [],
       micId: null,
-      pastShows: loadShows().map(({ roomId, startedAt }) => ({ id: roomId, startedAt }))
+      pastShows: pastShows()
     };
 
     this._link = link;
@@ -343,6 +342,19 @@ export class Studio extends EventTarget {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || 'The episode could not be made. Try again in a moment.');
     location.assign(`/edit.html?id=${body.id}#token=${body.token}`);
+  }
+
+  /** Host, after the show: delete its recordings and its unpublished episodes, for everyone. */
+  async deleteShow() {
+    const show = this._show;
+    if (!show || this.state.phase !== 'ended' || this.state.me.role !== 'host') throw new Error('There is no show to delete.');
+    await deleteShow(show);
+    clearTimeout(this._collecting);
+    this._show = null;
+    this._blobs = null;
+    this._originals = null;
+    this._onStation = null;
+    this._update({ recording: { status: 'off', since: null, tracks: [] }, pastShows: pastShows() });
   }
 
   /** Record in this browser: my own microphone, or as host the finished mix. */
@@ -1227,26 +1239,8 @@ function holdIdentity(peerId) {
   return held.get(peerId);
 }
 
-/** Shows I hosted from this browser whose recordings the station still keeps, newest first. */
-function loadShows() {
-  try {
-    const shows = JSON.parse(localStorage.getItem(SHOWS_KEY));
-    return shows.filter(({ startedAt }) => startedAt > Date.now() - KEEP_SHOWS_MS);
-  } catch {
-    return [];
-  }
-}
-
-function saveShow(show) {
-  const shows = loadShows();
-  const known = shows.find(({ roomId }) => roomId === show.roomId);
-  try {
-    localStorage.setItem(SHOWS_KEY, JSON.stringify([
-      { ...show, startedAt: known?.startedAt || show.startedAt },
-      ...shows.filter(({ roomId }) => roomId !== show.roomId)
-    ]));
-  } catch { /* private mode: past shows are only reachable until this tab closes */ }
-}
+/** What the interface may know about my shows. The tokens stay here. */
+const pastShows = () => loadShows().map(({ roomId, startedAt }) => ({ id: roomId, startedAt }));
 
 /** Shared with the episode editor, so that it is asked for once per browser. */
 const STATION_KEY = 'openstudio.stationKey';

@@ -59,6 +59,9 @@ const mayUse = (roomId) => aiIsFor(isPriority(roomId));
 /** What somebody is called at the table, for their recordings. */
 export const nameIn = (roomId, peerId) => roomManager.getRoom(roomId)?.getParticipant(peerId)?.name;
 
+/** Whether people are in this show now. */
+export const isLive = (roomId) => Boolean(roomManager.getRoom(roomId));
+
 // One for the whole station, so that background work can step aside for an answer on air
 export const mind = createMind();
 

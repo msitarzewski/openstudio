@@ -27,6 +27,7 @@ import { createClipDialog } from './clip.js';
 import { createEditorPlayer } from './editor-player.js';
 import { createWaveformView } from './editor-waveform.js';
 import { createTranscriptView } from './editor-transcript.js';
+import { deleteShow, loadShows } from '../shows.js';
 
 const STATION_KEY_STORAGE = 'openstudio.stationKey';
 const TOKEN_PREFIX = 'openstudio.episodeToken.';
@@ -565,7 +566,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
   const deleteEpisodeBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm btn-ghost editor-delete-btn',
-    text: 'Delete this episode',
+    text: 'Delete\u2026',
     onclick: () => openDeleteDialog(),
   });
 
@@ -1023,6 +1024,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     onclick: () => deleteDialog.close(),
   }, [icon('close')]);
 
+  const deleteTitleEl = el('h2', { className: 'dialog-title', id: 'delete-dialog-title' });
   const deleteMessageEl = el('p', { className: 'invite-section-desc' });
   const deleteErrorEl = el('p', {
     className: 'banner-text publish-error',
@@ -1033,15 +1035,22 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
   const deleteCancelBtn = el('button', {
     type: 'button',
     className: 'btn btn-ghost',
-    text: 'Keep episode',
+    text: 'Keep it',
     onclick: () => deleteDialog.close(),
+  });
+
+  const deleteEditBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    text: 'Delete only this edit',
+    onclick: () => handleConfirmDelete(false),
   });
 
   const deleteConfirmBtn = el('button', {
     type: 'button',
     className: 'btn btn-danger',
-    text: 'Delete episode',
-    onclick: () => handleConfirmDelete(),
+    text: 'Delete show',
+    onclick: () => handleConfirmDelete(true),
   });
 
   const deleteDialog = el('dialog', {
@@ -1050,7 +1059,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
   }, [
     el('div', { className: 'dialog-inner' }, [
       el('div', { className: 'dialog-header' }, [
-        el('h2', { className: 'dialog-title', id: 'delete-dialog-title', text: 'Delete this episode?' }),
+        deleteTitleEl,
         deleteCloseBtn,
       ]),
       el('div', { className: 'dialog-body' }, [
@@ -1059,6 +1068,7 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       ]),
       el('div', { className: 'dialog-footer' }, [
         deleteCancelBtn,
+        deleteEditBtn,
         deleteConfirmBtn,
       ]),
     ]),
@@ -1724,12 +1734,17 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
       ? document.activeElement
       : deleteEpisodeBtn;
     const episodeName = (draft.title || episode.title || '').trim() || 'Untitled episode';
-    deleteMessageEl.textContent = `Delete \u201c${episodeName}\u201d? Its audio, transcript, and edits will be permanently removed. This cannot be undone.`;
+    // Only the browser that hosted the show can delete its recordings
+    const wholeShow = Boolean(hostedShow());
+    deleteEditBtn.hidden = !wholeShow;
+    deleteConfirmBtn.textContent = wholeShow ? 'Delete show' : 'Delete this edit';
+    deleteTitleEl.textContent = wholeShow ? 'Delete this show?' : 'Delete this edit?';
+    deleteMessageEl.textContent = wholeShow
+      ? `Delete everything about \u201c${episodeName}\u201d: everyone\u2019s recordings, the transcript and the edits? Or delete only this edit, and keep the recordings with your recent shows? You cannot undo either.`
+      : `Delete the edit \u201c${episodeName}\u201d, with its audio and transcript? You cannot undo it. Only the browser that hosted the show can delete the original recordings. The station deletes them by itself after a while.`;
     deleteErrorEl.hidden = true;
     deleteErrorEl.textContent = '';
-    deleteConfirmBtn.disabled = false;
-    deleteConfirmBtn.textContent = 'Delete episode';
-    deleteCancelBtn.disabled = false;
+    setDeleting(false);
 
     if (typeof deleteDialog.showModal === 'function') {
       deleteDialog.showModal();
@@ -1739,18 +1754,27 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     deleteCancelBtn.focus();
   }
 
-  async function handleConfirmDelete() {
+  const hostedShow = () => loadShows().find(({ roomId }) => roomId === episode?.show);
+
+  function setDeleting(busy) {
+    for (const button of [deleteConfirmBtn, deleteEditBtn, deleteCancelBtn]) button.disabled = busy;
+  }
+
+  async function handleConfirmDelete(everything) {
     if (!episode) return;
+    const show = everything && hostedShow();
+    const pressed = everything ? deleteConfirmBtn : deleteEditBtn;
+    const label = pressed.textContent;
     deleteErrorEl.hidden = true;
     deleteErrorEl.textContent = '';
-    deleteConfirmBtn.disabled = true;
-    deleteCancelBtn.disabled = true;
-    deleteConfirmBtn.textContent = 'Deleting\u2026';
+    setDeleting(true);
+    pressed.textContent = 'Deleting\u2026';
     clearTimeout(saveTimer);
     saveTimer = null;
 
     try {
-      await api.deleteEpisode(episodeId, token);
+      if (show) await deleteShow(show); // and its episodes with it
+      else await api.deleteEpisode(episodeId, token);
       stopPolling();
       if (notesAbortController) notesAbortController.abort();
       clearInterval(notesTimer);
@@ -1765,9 +1789,8 @@ export function mountEditorApp({ api, episodeId, token, root, onDeleted }) {
     } catch (err) {
       deleteErrorEl.hidden = false;
       deleteErrorEl.textContent = err?.message || 'Could not delete this episode.';
-      deleteConfirmBtn.disabled = false;
-      deleteCancelBtn.disabled = false;
-      deleteConfirmBtn.textContent = 'Delete episode';
+      setDeleting(false);
+      pressed.textContent = label;
       deleteCancelBtn.focus();
       announce(deleteErrorEl.textContent);
     }

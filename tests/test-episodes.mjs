@@ -92,6 +92,8 @@ async function openStation({ dir = mkdtempSync(path.join(root, 'episodes-')), he
     heard,
     base,
     published: episodes.published,
+    isPublished: episodes.isPublished,
+    removeShow: episodes.removeShow,
     async create(roomId, role = 'host', peerId = randomUUID(), from = 'someone') {
       const headers = { 'x-from': from, Authorization: `Bearer ${generateRoomToken(peerId, roomId, role)}` };
       const response = await fetch(`${base}/api/episodes`, { method: 'POST', headers });
@@ -1225,6 +1227,20 @@ test('only the host makes episodes, and only the right token opens them', { skip
   assert.equal(await raw('/api/episodes/../takes'), 404);
   assert.equal(await raw('/episodes/..%2f..%2fjwt-secret.mp3'), 404);
   assert.equal((await fetch(`${station.base}/episodes.html`)).status, 418, 'other addresses are left alone');
+});
+
+test('deleting a show takes its episodes along, also one being made, and no others', { skip }, async () => {
+  const station = await openStation({ hear: () => new Promise(() => {}) }); // still at work
+  const audio = makeAudio('deleted-show.webm', tones(2));
+  const [roomId, other] = [randomUUID(), randomUUID()];
+  for (const room of [roomId, other]) addTake(room, audio, { kind: 'mix', role: 'host' });
+  const [mine, theirs] = [await station.create(roomId), await station.create(other)];
+  await station.underWay(mine);
+  assert.equal(await station.isPublished(roomId), false);
+  await station.removeShow(roomId);
+  assert.equal((await station.call(mine)).status, 404);
+  assert.equal(existsSync(path.join(station.dir, mine.id)), false);
+  assert.equal((await station.call(theirs)).status, 200);
 });
 
 test('what the browser sends is checked', { skip }, async () => {

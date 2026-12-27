@@ -117,6 +117,7 @@ export function mountStudioApp(studio, root) {
   });
   const endedView = createEndedView({
     studio,
+    confirmDialog,
     onGoLiveAgain: () => {
       // Return to a fresh lobby without stale room params
       if (typeof studio.reset === 'function') {

@@ -9,7 +9,7 @@ import './lib/env.js'; // first: the others read their settings while loading
 import http from 'http';
 import path from 'node:path';
 import * as logger from './lib/logger.js';
-import { aiIsFor, captions, createWebSocketServer, getClientIp, mind, nameIn, producer, questions, relay, setIceConfig, setStation, setTakes, studioApi, tableVoice } from './lib/websocket-server.js';
+import { aiIsFor, captions, createWebSocketServer, getClientIp, isLive, mind, nameIn, producer, questions, relay, setIceConfig, setStation, setTakes, studioApi, tableVoice } from './lib/websocket-server.js';
 import { loadConfig } from './lib/config-loader.js';
 import { serveStatic } from './lib/static-server.js';
 import { proxyIcecastListener } from './lib/icecast-listener-proxy.js';
@@ -27,7 +27,12 @@ const takes = createTakes({
   verifyToken,
   clientIp: getClientIp,
   isPriority: (roomId) => station.isOnStation(roomId),
-  nameIn
+  nameIn,
+  isLive,
+  episodes: { // made further down, from these takes
+    isPublished: (roomId) => episodes.isPublished(roomId),
+    removeShow: (roomId) => episodes.removeShow(roomId)
+  }
 });
 setTakes(takes);
 

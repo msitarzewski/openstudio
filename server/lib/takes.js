@@ -7,9 +7,11 @@
  *   GET  /api/takes/:room                     list (host and co-hosts)
  *   GET  /api/takes/:room/:take               one take, exactly as recorded
  *   GET  /api/takes/:room/tracks.zip          every take as FLAC, all starting together
+ *   DELETE /api/takes/:room                   the whole show, with its episodes (host only)
  *
  * Every request carries the sender's room token. People can add only to their
- * own takes. Files are deleted after TAKES_KEEP_DAYS.
+ * own takes. Files are deleted after TAKES_KEEP_DAYS. A show that its host deleted
+ * leaves an empty mark for as long, so that late uploads do not bring it back.
  *
  * Each answer of an AI voice is a take too: role 'ai', added with keepVoice().
  *
@@ -104,9 +106,11 @@ export async function folderSize(folder) {
  * @param {(roomId: string) => boolean} [deps.isPriority] - this show is on the station's own address
  * @param {(roomId: string, peerId: string) => string|undefined} [deps.nameIn] - what somebody is called at the table.
  *   It can differ from what their browser says, because nobody gets the name of an AI voice.
+ * @param {(roomId: string) => boolean} [deps.isLive] - people are in this show now
+ * @param {{ isPublished: (roomId: string) => Promise<boolean>, removeShow: (roomId: string) => Promise<void> }} [deps.episodes] - made from these recordings
  * @param {object} [deps.limits]
  */
-export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, nameIn = () => undefined, limits = LIMITS }) {
+export function createTakes({ dir, verifyToken, clientIp, isPriority = () => false, nameIn = () => undefined, isLive = () => false, episodes = null, limits = LIMITS }) {
   let writing = Promise.resolve(); // one write at a time, so that what was counted is still true
   const uploads = new AddressLimit(limits.uploadsPerAddress ?? LIMITS.uploadsPerAddress);
   let uploading = 0;
@@ -180,7 +184,34 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
     });
   }
 
+  const markPath = (roomId) => path.join(dir, roomId, 'deleted');
+  const isDeleted = (roomId) => fs.access(markPath(roomId)).then(() => true, () => false);
+
+  /** Delete everything that was recorded. Only the mark stays, until sweep() takes it. */
+  async function removeShow(roomId) {
+    const folder = path.join(dir, roomId);
+    await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+    await fs.writeFile(markPath(roomId), '', { mode: 0o600 }); // first: from here on nothing is added
+    total = null;
+    for (const name of await fs.readdir(folder)) {
+      if (name !== 'deleted') await fs.rm(path.join(folder, name), { recursive: true, force: true });
+    }
+  }
+
+  async function deleteShow(roomId) {
+    if (isLive(roomId)) throw new Refusal(409, 'This show is still running. End it first.');
+    if (await episodes?.isPublished(roomId)) {
+      throw new Refusal(409, 'An episode of this show is published. Take it out of the feed in the editor, and try again.');
+    }
+    const download = zips.get(roomId);
+    download?.stop.abort();
+    await download?.done.catch(() => {});
+    await inTurn(() => removeShow(roomId));
+    await episodes?.removeShow(roomId);
+  }
+
   async function append(roomId, takeId, query, person, body, from) {
+    if (await isDeleted(roomId)) throw new Refusal(410, 'The host has deleted this show.');
     const producer = person.role === 'host' || person.role === 'ops';
     let meta = await readMeta(roomId, takeId);
     if (!meta) {
@@ -246,6 +277,7 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
    * from the sound: it can be heard in the full show, also when its own track is lost.
    */
   async function addVoice(roomId, { peerId, name, address, startedAt, wav }) {
+    if (await isDeleted(roomId)) return;
     await fs.mkdir(path.join(dir, roomId), { recursive: true, mode: 0o700 });
     const others = await readKept(voicesPath(roomId));
     const before = others.find(voice => voice.peerId === peerId);
@@ -451,6 +483,11 @@ export function createTakes({ dir, verifyToken, clientIp, isPriority = () => fal
       }
     }
 
+    if (req.method === 'DELETE' && !item) {
+      if (payload.role !== 'host') throw new Refusal(403, 'Only the host can delete a show.');
+      await deleteShow(roomId);
+      return reply(200, { deleted: true });
+    }
     if (req.method !== 'GET') throw new Refusal(405, 'Not allowed.');
     if (payload.role !== 'host' && payload.role !== 'ops') throw new Refusal(403, 'Only the host can do that.');
     if (!item) return reply(200, { takes: await list(roomId) });
