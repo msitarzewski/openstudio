@@ -357,6 +357,13 @@ export class Studio extends EventTarget {
     this._update({ recording: { status: 'off', since: null, tracks: [] }, pastShows: pastShows() });
   }
 
+  /** Host, in the lobby: the same for a show in the list, also when it has no recordings to open. */
+  async deletePastShow(id) {
+    const show = loadShows().find(({ roomId }) => roomId === id);
+    if (show) await deleteShow(show); // otherwise another tab has done it
+    this._update({ pastShows: pastShows() });
+  }
+
   /** Record in this browser: my own microphone, or as host the finished mix. */
   async _recordTake(kind) {
     const stream = kind === 'mix'

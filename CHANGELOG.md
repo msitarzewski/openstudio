@@ -28,7 +28,7 @@ Finish running shows first: the restart ends them, and open tabs need a reload.
 - **The Table.** The studio is a room: seats, lamps that follow the voices, and sound from where each person sits (only in the studio; the show itself stays centred).
 - **An AI voice at the table**, always marked as one, with a local language model and local speech.
 - **A producer that listens**: running order, open questions, the next question, moments worth a clip. The moments and chapters wait in the editor after the show.
-- **Delete a show** from its wrap-up screen or from the editor: everyone's recordings, and the unpublished episodes made from them. Late uploads do not bring it back.
+- **Delete a show** from the list in the lobby, its wrap-up screen or the editor: everyone's recordings, and the unpublished episodes made from them. Late uploads do not bring it back.
 - **Direction by voice** for hosts: "Studio, bring Micah in".
 - **Questions from listeners**, and captions translated in the listener's browser.
 - **Tall video clips** from selected words.

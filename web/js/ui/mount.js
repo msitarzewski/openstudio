@@ -84,6 +84,7 @@ export function mountStudioApp(studio, root) {
 
   const lobbyView = createLobbyView({
     studio,
+    confirmDialog,
     onOpenSchedule: (triggerEl) => scheduleDialog.open(triggerEl),
     onError: showError,
   });
