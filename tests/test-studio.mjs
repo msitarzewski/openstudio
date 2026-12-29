@@ -336,3 +336,16 @@ test('the host deletes a show, and it is gone for everyone', async () => {
   await page.waitForFunction(() => window.studio?.state.server === 'ready');
   assert.ok(!(await state('Harry')).pastShows.some(show => show.id === id), 'also after a reload');
 });
+
+test('a show without recordings can be deleted from the list', async () => {
+  const page = tabs.Harry;
+  const id = await page.evaluate(async () => {
+    const [{ roomId, token }] = JSON.parse(localStorage.getItem('openstudio-shows'));
+    await fetch(`/api/takes/${roomId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    return roomId;
+  });
+  await assert.rejects(page.evaluate((room) => studio.openPastShow(room), id), /no recordings/);
+  await page.evaluate((room) => studio.deletePastShow(room), id);
+  assert.ok(!(await state('Harry')).pastShows.some(show => show.id === id));
+  assert.ok(!(await page.evaluate(() => localStorage.getItem('openstudio-shows'))).includes(id));
+});

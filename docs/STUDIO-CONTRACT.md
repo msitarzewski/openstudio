@@ -136,7 +136,7 @@ that listener once more than 1 MB is buffered for them.
 - `studio.crewAccess()` → Promise of `{ url, token }` for inviting an outside agent (host and co-hosts).
 - `studio.editEpisode()` → Promise. Host, on the 'ended' screen: creates an episode from this show and opens the editor.
 - `state.pastShows`: `[{ id, startedAt }]`, newest first: shows hosted from this browser in the last 7 days. `studio.openPastShow(id)` → Promise, from the lobby or the ended screen: shows that show's 'ended' screen, with its recordings and the editor. `endedAfterMs` is null then.
-- `studio.deleteShow()` → Promise. Host, on the 'ended' screen: deletes the recordings of everyone and the unpublished episodes made from them (`DELETE /api/takes/:room`), and takes the show off this browser's list. Rejects with a message while an episode of it is published. Browsers that still hold parts of it drop them.
+- `studio.deleteShow()` → Promise. Host, on the 'ended' screen: deletes the recordings of everyone and the unpublished episodes made from them (`DELETE /api/takes/:room`), and takes the show off this browser's list. Rejects with a message while an episode of it is published. Browsers that still hold parts of it drop them. `studio.deletePastShow(id)` → Promise: the same for a show in `state.pastShows`, from the lobby; it also works for a show without recordings.
 - `state.onStation`: true while this show is on the station's permanent address. `studio.claimStation({ title, stationKey? })` → Promise, host and co-hosts. The key is remembered in this browser; without one it rejects with `code: 'station'` and a message to show next to a key field.
 - 'levels' are also sent while waiting in the green room, for a mic check.
 

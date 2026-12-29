@@ -40,7 +40,7 @@ function formatPastShowDate(ts) {
   return `${dateStr}, ${timeStr}`;
 }
 
-export function createLobbyView({ studio, onOpenSchedule, onError }) {
+export function createLobbyView({ studio, confirmDialog, onOpenSchedule, onError }) {
   const container = el('main', { className: 'center-screen', id: 'main-content' });
 
   let renderedMode = null; // 'host-lobby' | 'guest-lobby' | 'joining' | 'waiting'
@@ -58,6 +58,7 @@ export function createLobbyView({ studio, onOpenSchedule, onError }) {
   let showAllPast = false;
   let pastShowsKey = '';
   let openingShowId = null;
+  let deletingShowId = null;
   let errorBanner = null;
   let errorText = null;
   let waitingMuteBtn = null;
@@ -327,16 +328,43 @@ export function createLobbyView({ studio, onOpenSchedule, onError }) {
     }
   }
 
+  async function deletePastShow(id, label) {
+    const ok = await confirmDialog.ask({
+      title: 'Delete this show?',
+      message: `${label}. This deletes everyone\u2019s recordings from this station, and any episode you started from them. You cannot undo it.`,
+      cancelLabel: 'Keep it',
+      confirmLabel: 'Delete show',
+    });
+    if (!ok || openingShowId || deletingShowId) return;
+    onError('');
+    deletingShowId = id;
+    syncPastShows(studio.state);
+    try {
+      await studio.deletePastShow(id);
+    } catch (err) {
+      onError(err?.message || 'Could not delete this show.');
+    } finally {
+      deletingShowId = null;
+      if (studio.state.phase === 'lobby') {
+        syncPastShows(studio.state);
+        // The button that had the focus is gone
+        (pastShowsList?.querySelector('.past-show-delete') || nameInput)?.focus();
+      }
+    }
+  }
+
   function syncPastShows(state) {
     if (!pastShowsSection || !pastShowsList || !pastShowsToggle) return;
     const list = Array.isArray(state.pastShows) ? state.pastShows : [];
     if (list.length === 0 || state.joiningExisting) {
       pastShowsSection.hidden = true;
+      clear(pastShowsList);
+      pastShowsKey = '';
       return;
     }
 
     pastShowsSection.hidden = false;
-    const key = `${showAllPast ? 'all' : 'top'}:${openingShowId || ''}:${list.map((s) => `${s.id}@${s.startedAt}`).join('|')}`;
+    const key = `${showAllPast ? 'all' : 'top'}:${openingShowId || ''}:${deletingShowId || ''}:${list.map((s) => `${s.id}@${s.startedAt}`).join('|')}`;
     if (key === pastShowsKey) return;
     pastShowsKey = key;
 
@@ -348,10 +376,10 @@ export function createLobbyView({ studio, onOpenSchedule, onError }) {
       const btn = el('button', {
         type: 'button',
         className: 'past-show-row',
-        disabled: Boolean(openingShowId),
+        disabled: Boolean(openingShowId || deletingShowId),
         'aria-label': `Open recordings from ${label}`,
         onclick: async () => {
-          if (typeof studio.openPastShow !== 'function' || openingShowId) return;
+          if (typeof studio.openPastShow !== 'function' || openingShowId || deletingShowId) return;
           openingShowId = show.id;
           pastShowsKey = '';
           syncPastShows(studio.state || state);
@@ -367,9 +395,17 @@ export function createLobbyView({ studio, onOpenSchedule, onError }) {
         },
       }, [
         el('span', { className: 'past-show-date', text: label }),
-        el('span', { className: 'past-show-action', text: isOpening ? 'Opening\u2026' : 'Open' }),
+        el('span', { className: 'past-show-action', text: isOpening ? 'Opening\u2026' : deletingShowId === show.id ? 'Deleting\u2026' : 'Open' }),
       ]);
-      pastShowsList.appendChild(btn);
+      const deleteBtn = el('button', {
+        type: 'button',
+        className: 'past-show-delete',
+        disabled: Boolean(openingShowId || deletingShowId),
+        'aria-label': `Delete the show from ${label}`,
+        title: 'Delete this show',
+        onclick: () => deletePastShow(show.id, label),
+      }, [icon('trash')]);
+      pastShowsList.appendChild(el('div', { className: 'past-show-item' }, [btn, deleteBtn]));
     }
 
     if (list.length > 3) {
